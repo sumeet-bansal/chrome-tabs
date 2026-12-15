@@ -7,8 +7,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Page } from "playwright-core";
@@ -24,11 +23,15 @@ import {
   Site,
   tabIdOf,
 } from "./harness";
+import { removeTempDirs, tempDir } from "../temp-dirs";
 
 setDefaultTimeout(60_000);
 
 const site = new Site();
-afterAll(() => site.stop());
+afterAll(() => {
+  site.stop();
+  removeTempDirs();
+});
 
 let browser: Browser;
 let pages: Page[];
@@ -53,7 +56,7 @@ const ids = async (...indexes: number[]) => {
 };
 
 function writeLayout(layout: object): string {
-  const file = join(mkdtempSync(join(tmpdir(), "ct-layout-")), "layout.json");
+  const file = join(tempDir("ct-layout-"), "layout.json");
   writeFileSync(file, JSON.stringify(layout));
   return file;
 }

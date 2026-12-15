@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { HostClient, NotConnectedError, RemoteError, TimeoutError } from "../../src/client";
 import { encodeLine } from "../../src/framing";
+import { removeTempDirs, tempDir } from "../temp-dirs";
+
+afterAll(removeTempDirs);
 
 /** What the promise rejects with; fails the test when it resolves. */
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -16,7 +17,7 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
   throw new Error("expected a rejection");
 }
 
-const socketIn = () => join(mkdtempSync(join(tmpdir(), "ct-sock-")), "host.sock");
+const socketIn = () => join(tempDir("ct-sock-"), "host.sock");
 
 test("a missing socket is reported as not connected", async () => {
   expect(await rejection(HostClient.connect(socketIn(), 1000))).toBeInstanceOf(NotConnectedError);

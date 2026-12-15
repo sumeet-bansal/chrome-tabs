@@ -1,15 +1,18 @@
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { STEP_DELAY_ENV } from "../../src/names";
 import { arrangement, attention, Browser, loadOrigins, Site, tabIdOf } from "./harness";
+import { removeTempDirs, tempDir } from "../temp-dirs";
 
 setDefaultTimeout(120_000);
 
 const site = new Site();
-afterAll(() => site.stop());
+afterAll(() => {
+  site.stop();
+  removeTempDirs();
+});
 
 let browser: Browser;
 beforeEach(async () => {
@@ -20,7 +23,7 @@ afterEach(() => browser.close());
 const SECTIONS = ["code", "docs", "news", "shop", "misc"] as const;
 
 function layoutFile(): string {
-  const file = join(mkdtempSync(join(tmpdir(), "ct-layout-")), "layout.json");
+  const file = join(tempDir("ct-layout-"), "layout.json");
   writeFileSync(
     file,
     JSON.stringify({

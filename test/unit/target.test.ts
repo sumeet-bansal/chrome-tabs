@@ -1,6 +1,4 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { extensionId } from "../../src/install";
@@ -16,6 +14,9 @@ import {
 } from "../../src/target";
 import { UNDO_DEPTH, UndoHistory } from "../../src/undo";
 import { group, snapshot, tab, window } from "./fixtures";
+import { removeTempDirs, tempDir } from "../temp-dirs";
+
+afterAll(removeTempDirs);
 
 const slots = (...keys: (string | undefined)[]): Slot[] =>
   keys.map((groupKey, i) => ({ tabId: i + 1, groupKey }));
@@ -124,7 +125,7 @@ describe("verifyTargets", () => {
 });
 
 test("the undo history keeps the newest entries up to its depth", () => {
-  const history = new UndoHistory(join(mkdtempSync(join(tmpdir(), "ct-undo-")), "undo.json"));
+  const history = new UndoHistory(join(tempDir("ct-undo-"), "undo.json"));
   expect(history.latest()).toBeUndefined();
   for (let i = 0; i < UNDO_DEPTH + 5; i++) {
     history.push({ command: `c${i}`, at: "t", windows: [] });

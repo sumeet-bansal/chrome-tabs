@@ -1,18 +1,21 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Browser, runCli, Site, tabIdOf } from "./harness";
+import { removeTempDirs, tempDir } from "../temp-dirs";
 
 setDefaultTimeout(120_000);
 
 const site = new Site();
-afterAll(() => site.stop());
+afterAll(() => {
+  site.stop();
+  removeTempDirs();
+});
 
 test("with no browser connected, every command fails fast and plainly", async () => {
-  const empty = mkdtempSync(join(tmpdir(), "ct-home-"));
-  const stale = mkdtempSync(join(tmpdir(), "ct-home-"));
+  const empty = tempDir("ct-home-");
+  const stale = tempDir("ct-home-");
   writeFileSync(join(stale, "host.sock"), "");
   for (const home of [empty, stale]) {
     for (const args of [["status"], ["list"], ["group", "1", "--title", "X"], ["undo"]]) {
@@ -27,7 +30,7 @@ test("with no browser connected, every command fails fast and plainly", async ()
 });
 
 test("--dry-run outside apply is refused before anything connects", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ct-home-"));
+  const home = tempDir("ct-home-");
   for (const args of [["group", "1", "--title", "X"], ["move", "1", "--index", "0"], ["undo"]]) {
     const result = await runCli(home, [...args, "--dry-run"]);
     expect(result.code).toBe(1);
