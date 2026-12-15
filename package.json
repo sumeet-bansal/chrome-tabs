@@ -1,0 +1,32 @@
+{
+  "name": "chrome-tabs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@date-fns/tz": "^1.5.0",
+    "date-fns": "^4.4.0",
+    "es-toolkit": "^1.54.0",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/chrome": "^0.3.10",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "playwright-core": "1.61.1",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "install-local": "bun run scripts/install-local.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint --type-aware --tsconfig ./tsconfig.json src scripts test",
+    "format": "oxfmt --write \"src/**/*.ts\" \"scripts/**/*.ts\" \"test/**/*.ts\"",
+    "format:check": "oxfmt --check \"src/**/*.ts\" \"scripts/**/*.ts\" \"test/**/*.ts\"",
+    "test": "bun run build && bun test",
+    "check": "bun run typecheck && bun run lint && bun run format:check && bun run test"
+  }
+}
