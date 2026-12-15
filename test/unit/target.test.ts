@@ -103,6 +103,13 @@ describe("verifyTargets", () => {
     expect(verifyTargets([target], ids, snapshot(actual)).length).toBeGreaterThan(0);
   });
 
+  test("reports a group that has tabs but could not be read", () => {
+    const unreadable = window(1, [tab(1, { groupId: 7 }), tab(2, { groupId: 7 }), tab(3)]);
+    expect(verifyTargets([target], ids, snapshot(unreadable))).toEqual([
+      "group 7 has tabs but could not be read",
+    ]);
+  });
+
   test("reports a tab that is in another window", () => {
     const moved = snapshot(
       window(

@@ -78,10 +78,12 @@ export const SnapshotSchema = z.object({
 });
 export type Snapshot = z.output<typeof SnapshotSchema>;
 
-/** Tabs a primitive passed over because they no longer exist. */
-const Skipped = z.object({ skipped: z.array(Id) });
-/** Whether the group a primitive named no longer exists, so nothing was done. */
-const Gone = z.object({ gone: z.boolean() });
+/**
+ * Every change primitive reports whether it called Chrome (`applied`), and the tabs it passed
+ * over because they no longer exist (`skipped`).
+ */
+const Applied = z.object({ applied: z.boolean() });
+const AppliedSkipping = Applied.extend({ skipped: z.array(Id) });
 
 export const methods = {
   [Method.Snapshot]: { params: z.object({}), result: SnapshotSchema },
@@ -90,17 +92,27 @@ export const methods = {
       z.object({ tabIds: TabIds, groupId: Id }),
       z.object({ tabIds: TabIds, windowId: Id }),
     ]),
-    /** `groupId` is NO_GROUP when none of the tabs to put in a new group were open. */
-    result: Skipped.extend({ groupId: Id }),
+    /**
+     * `groupId` is NO_GROUP when nothing was grouped: none of the tabs for a new group were
+     * open, or the existing group no longer exists.
+     */
+    result: AppliedSkipping.extend({ groupId: Id }),
   },
-  [Method.Ungroup]: { params: z.object({ tabIds: TabIds }), result: Skipped },
+  [Method.Ungroup]: { params: z.object({ tabIds: TabIds }), result: AppliedSkipping },
   [Method.MoveTabs]: {
-    params: z.object({ tabIds: TabIds, windowId: Id, index: z.number().int().nonnegative() }),
-    result: Skipped,
+    params: z.object({
+      tabIds: TabIds,
+      windowId: Id,
+      index: z.number().int().nonnegative(),
+      /** For a move within a window: tabs no longer in it are passed over, not moved back. */
+      from: Id.optional(),
+    }),
+    /** `elsewhere`: tabs passed over because they are no longer in `from`. */
+    result: AppliedSkipping.extend({ elsewhere: z.array(Id) }),
   },
   [Method.MoveGroup]: {
     params: z.object({ groupId: Id, index: z.number().int().nonnegative() }),
-    result: Gone,
+    result: Applied,
   },
   [Method.UpdateGroup]: {
     params: z.object({
@@ -109,7 +121,7 @@ export const methods = {
       color: z.enum(GroupColor).optional(),
       collapsed: z.boolean().optional(),
     }),
-    result: Gone,
+    result: Applied,
   },
 } as const satisfies Record<Method, { params: z.ZodType; result: z.ZodType }>;
 

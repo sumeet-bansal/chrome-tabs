@@ -299,6 +299,31 @@ describe("planUndo", () => {
     expect(plan.refusals).toEqual([]);
   });
 
+  test("keeps a tab whose original window closed where it is", () => {
+    const original = [
+      window(1, [tab(1), tab(2)]),
+      window(2, [tab(3, { active: true }), tab(4)], [], false),
+    ];
+    const plan = planUndo(snapshot(window(1, [tab(1), tab(4), tab(2)])), original);
+    expect(plan.targets.map(layoutOf)).toEqual(["1 2 4"]);
+  });
+
+  test("leaves a group whose original tabs all navigated as it is now", () => {
+    const after = window(
+      1,
+      [
+        tab(1, { pinned: true }),
+        tab(2, { groupId: 7, url: "https://example.test/new/2" }),
+        tab(3, { groupId: 7, url: "https://example.test/new/3" }),
+        tab(4),
+        tab(5),
+      ],
+      [group(7, "Renamed", { color: GroupColor.Green })],
+    );
+    const restored = planUndo(snapshot(after), [before]).targets[0]?.groups[0];
+    expect([restored?.title, restored?.color]).toEqual(["Renamed", GroupColor.Green]);
+  });
+
   test("leaves a restored group expanded while it holds the active tab", () => {
     const after = window(1, [
       tab(1, { pinned: true }),

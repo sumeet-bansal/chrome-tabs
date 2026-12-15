@@ -22,6 +22,16 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined;
  */
 let queue: Promise<void> = Promise.resolve();
 
+/** Posts a reply; a port that closed meanwhile has no one to answer. */
+function reply(to: chrome.runtime.Port, message: object): void {
+  try {
+    to.postMessage(message);
+  } catch (error) {
+    console.warn("could not reply", describeError(error));
+  }
+}
+
+/** Answers one request. Never rejects, so one failure cannot stall the queue. */
 async function answer(from: chrome.runtime.Port, message: unknown): Promise<void> {
   const request = NativeRequestSchema.safeParse(message);
   if (!request.success) {
@@ -30,9 +40,9 @@ async function answer(from: chrome.runtime.Port, message: unknown): Promise<void
   }
   const { id, method, params } = request.data;
   try {
-    from.postMessage({ id, result: await dispatch(method, params) });
+    reply(from, { id, result: await dispatch(method, params) });
   } catch (error) {
-    from.postMessage({ id, error: { message: describeError(error) } });
+    reply(from, { id, error: { message: describeError(error) } });
   }
 }
 

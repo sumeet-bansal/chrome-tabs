@@ -47,12 +47,15 @@ function reply(client: Client, message: object): void {
   client.data.writer.write(encodeLine(message));
 }
 
-function writeNative(message: object): void {
-  process.stdout.write(encodeNative(message));
-}
-
 function relay(client: Client, request: ClientRequest, method: Method): void {
   const id = nextRelayId++;
+  let framed: Uint8Array;
+  try {
+    framed = encodeNative({ id, method, params: request.params });
+  } catch (error) {
+    reply(client, { id: request.id, error: { message: describeError(error) } });
+    return;
+  }
   const timer = setTimeout(() => {
     relayed.delete(id);
     reply(client, {
@@ -61,7 +64,7 @@ function relay(client: Client, request: ClientRequest, method: Method): void {
     });
   }, RELAY_TIMEOUT_MS);
   relayed.set(id, { client, clientId: request.id, timer });
-  writeNative({ id, method, params: request.params });
+  process.stdout.write(framed);
 }
 
 function handle(client: Client, request: ClientRequest): void {

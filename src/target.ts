@@ -178,7 +178,11 @@ export function verifyTargets(
     const props = target.groups.flatMap((group) => {
       const id = groupIds.get(group.key);
       const found = window.groups.find((candidate) => candidate.id === id);
-      if (!found) return [];
+      if (!found) {
+        // Chrome removes an empty group; one that still has tabs must be readable.
+        const hasTabs = window.tabs.some((tab) => id !== undefined && tab.groupId === id);
+        return hasTabs ? [`group ${id} has tabs but could not be read`] : [];
+      }
       const differs =
         found.title !== group.title ||
         found.color !== group.color ||

@@ -60,7 +60,9 @@ current order and group.
   recorded for undo. Afterwards they are read back and compared with the plan, and any difference
   is reported. Tabs closed during a change are skipped and reported.
 - **It fails closed.** When Chrome is closed, the extension is not running, or Chrome does not
-  answer within 5 seconds, the command exits non-zero with a plain message and changes nothing.
+  answer within 5 seconds, the command exits non-zero with a plain message. A failure before the
+  first step changes nothing; one partway through says that part of the change may have applied,
+  and undo reverts it.
 - **One change at a time.** Concurrent commands queue for up to 10 seconds instead of
   interleaving.
 
@@ -76,7 +78,8 @@ current order and group.
   extension anyway (as its developer tools can), the next browser event (a tab opening, closing,
   switching or loading) restarts it. Until then commands fail closed.
 - Undo restores tabs that still show the page they showed. A tab that navigated, changed pinning
-  or closed since is skipped and reported, and tabs opened since go after the restored ones.
+  or closed since is skipped and reported; skipped tabs still open, and tabs opened since, go
+  after the restored ones.
 
 ## How it works
 

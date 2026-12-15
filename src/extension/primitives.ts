@@ -127,52 +127,55 @@ export async function group(params: Params<Method.Group>): Promise<Result<Method
   const ids = nonEmpty(tabs.map((tab) => tab.id));
   if ("groupId" in params) {
     const existing = await liveGroup(params.groupId);
-    if (!existing) throw new Error(`no open group ${params.groupId}`);
+    if (!existing) return { groupId: NO_GROUP, skipped, applied: false };
     refuse(groupRefusals(tabs, existing.windowId, existing.collapsed));
     if (ids) await chrome.tabs.group({ tabIds: ids, groupId: existing.id });
-    return { groupId: existing.id, skipped };
+    return { groupId: existing.id, skipped, applied: ids !== undefined };
   }
   await normalWindow(params.windowId);
   refuse(groupRefusals(tabs, params.windowId, false));
-  if (!ids) return { groupId: NO_GROUP, skipped };
+  if (!ids) return { groupId: NO_GROUP, skipped, applied: false };
   const groupId = await chrome.tabs.group({
     tabIds: ids,
     createProperties: { windowId: params.windowId },
   });
-  return { groupId, skipped };
+  return { groupId, skipped, applied: true };
 }
 
 export async function ungroup(params: Params<Method.Ungroup>): Promise<Result<Method.Ungroup>> {
   const { tabs, skipped } = await liveTabs(params.tabIds);
   const ids = nonEmpty(tabs.filter((tab) => tab.groupId !== NO_GROUP).map((tab) => tab.id));
   if (ids) await chrome.tabs.ungroup(ids);
-  return { skipped };
+  return { skipped, applied: ids !== undefined };
 }
 
 export async function moveTabs(params: Params<Method.MoveTabs>): Promise<Result<Method.MoveTabs>> {
   await normalWindow(params.windowId);
-  const { tabs, skipped } = await liveTabs(params.tabIds);
+  const { tabs: open, skipped } = await liveTabs(params.tabIds);
+  const tabs = open.filter((tab) => params.from === undefined || tab.windowId === params.from);
+  const elsewhere = open.filter((tab) => !tabs.includes(tab)).map((tab) => tab.id);
   refuse(moveRefusals(tabs, params.windowId));
   const ids = tabs.map((tab) => tab.id);
-  if (ids.length > 0)
+  if (ids.length > 0) {
     await chrome.tabs.move(ids, { windowId: params.windowId, index: params.index });
-  return { skipped };
+  }
+  return { skipped, elsewhere, applied: ids.length > 0 };
 }
 
 export async function moveGroup(
   params: Params<Method.MoveGroup>,
 ): Promise<Result<Method.MoveGroup>> {
   const existing = await liveGroup(params.groupId);
-  if (!existing) return { gone: true };
+  if (!existing) return { applied: false };
   await chrome.tabGroups.move(existing.id, { index: params.index });
-  return { gone: false };
+  return { applied: true };
 }
 
 export async function updateGroup(
   params: Params<Method.UpdateGroup>,
 ): Promise<Result<Method.UpdateGroup>> {
   const existing = await liveGroup(params.groupId);
-  if (!existing) return { gone: true };
+  if (!existing) return { applied: false };
   if (params.collapsed === true && !existing.collapsed) {
     const members = await chrome.tabs.query({ groupId: existing.id });
     refuse(collapseRefusals(members.flatMap((tab) => toTab(tab) ?? [])));
@@ -182,7 +185,7 @@ export async function updateGroup(
     color: params.color,
     collapsed: params.collapsed,
   });
-  return { gone: false };
+  return { applied: true };
 }
 
 /** Runs one request: parses its params for the method and calls the primitive. */

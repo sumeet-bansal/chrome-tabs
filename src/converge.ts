@@ -32,15 +32,20 @@ type Run = {
   pace: Pace;
   closed: Set<number>;
   departed: Set<number>;
-  /** The tabs the plan moves into each target window, read when the change starts. */
-  incoming: Set<number> | undefined;
+  /** The tabs the plan moves between windows. */
+  incoming: ReadonlySet<number>;
   groupIds: Map<string, number>;
   changes: number;
 };
 
+/**
+ * `incoming` names the tabs the plan moves between windows, read from the snapshot the plan
+ * was made from; any other tab found outside its target window has been moved by someone else.
+ */
 export async function converge(
   api: TabsApi,
   targets: readonly WindowTarget[],
+  incoming: ReadonlySet<number>,
   pace: Pace,
 ): Promise<ConvergeResult> {
   const run: Run = {
@@ -48,7 +53,7 @@ export async function converge(
     pace,
     closed: new Set(),
     departed: new Set(),
-    incoming: undefined,
+    incoming,
     groupIds: new Map(),
     changes: 0,
   };
@@ -85,19 +90,15 @@ function liveTargets(run: Run, targets: readonly WindowTarget[]): WindowTarget[]
   }));
 }
 
-/**
- * Runs one primitive. It counts as a change unless every tab it named had closed or the group
- * it named was gone, in which case Chrome was not called.
- */
-async function step<T extends { skipped?: number[]; gone?: boolean }>(
+/** Runs one primitive and notes the tabs it found closed or moved away. */
+async function step<T extends { applied: boolean; skipped?: number[]; elsewhere?: number[] }>(
   run: Run,
   call: Promise<T>,
-  tabCount = 1,
 ): Promise<T> {
   const result = await call;
-  const skipped = result.skipped ?? [];
-  for (const id of skipped) run.closed.add(id);
-  if (!result.gone && skipped.length < tabCount) run.changes += 1;
+  for (const id of result.skipped ?? []) run.closed.add(id);
+  for (const id of result.elsewhere ?? []) run.departed.add(id);
+  if (result.applied) run.changes += 1;
   await run.pace();
   return result;
 }
@@ -114,19 +115,14 @@ async function convergePass(run: Run, targets: readonly WindowTarget[]): Promise
     const here = new Set(findWindow(start, target.windowId)?.tabs.map((tab) => tab.id));
     return target.slots.map((slot) => slot.tabId).filter((id) => !here.has(id));
   };
-  run.incoming ??= new Set(liveTargets(run, targets).flatMap(elsewhere));
   for (const target of liveTargets(run, targets)) {
     const window = findWindow(start, target.windowId);
-    const [incoming, departed] = partition(
-      elsewhere(target),
-      (id) => run.incoming?.has(id) ?? false,
-    );
+    const [incoming, departed] = partition(elsewhere(target), (id) => run.incoming.has(id));
     for (const id of departed) run.departed.add(id);
     if (window && incoming.length > 0) {
       await step(
         run,
         run.api.moveTabs({ tabIds: incoming, windowId: window.id, index: window.tabs.length }),
-        incoming.length,
       );
     }
   }
@@ -156,7 +152,7 @@ async function ungroupStep(run: Run, targets: readonly WindowTarget[], target: W
     .map((slot) => slot.tabId);
   const [first, ...rest] = leaving;
   if (first !== undefined) {
-    await step(run, run.api.ungroup({ tabIds: [first, ...rest] }), leaving.length);
+    await step(run, run.api.ungroup({ tabIds: [first, ...rest] }));
   }
 }
 
@@ -180,14 +176,9 @@ async function groupStep(run: Run, targets: readonly WindowTarget[], target: Win
           members.filter((id) => tabs[id]?.groupId !== existing.id),
           tabs,
         )
-      : (
-          await step(
-            run,
-            run.api.group({ tabIds: [first, ...rest], windowId: window.id }),
-            members.length,
-          )
-        ).groupId;
-    // Every member closed before Chrome could group them.
+      : (await step(run, run.api.group({ tabIds: [first, ...rest], windowId: window.id }))).groupId;
+    // Every member closed, or the group vanished, before Chrome could group them: the next
+    // pass starts again from a fresh read.
     if (groupId === NO_GROUP) continue;
     run.groupIds.set(group.key, groupId);
     const actual = existing ?? { title: undefined, color: undefined };
@@ -209,8 +200,7 @@ async function joinGroup(
   if (group.collapsed && joining.some((id) => tabs[id]?.active)) {
     await step(run, run.api.updateGroup({ groupId: group.id, collapsed: false }));
   }
-  await step(run, run.api.group({ tabIds: [first, ...rest], groupId: group.id }), joining.length);
-  return group.id;
+  return (await step(run, run.api.group({ tabIds: [first, ...rest], groupId: group.id }))).groupId;
 }
 
 /** Runs of slots: a group's members, or one ungrouped tab. */
@@ -251,20 +241,16 @@ async function orderStep(run: Run, targets: readonly WindowTarget[], target: Win
           await step(run, run.api.moveGroup({ groupId, index: position }));
           order = moved(order, members, position);
         }
-        for (const [offset, id] of ids.entries()) {
-          if (order[position + offset] !== id) {
-            await step(
-              run,
-              run.api.moveTabs({ tabIds: [id], windowId: window.id, index: position + offset }),
-            );
-            order = moved(order, [id], position + offset);
-          }
-        }
-      } else {
-        const [id] = ids;
-        if (id !== undefined) {
-          await step(run, run.api.moveTabs({ tabIds: [id], windowId: window.id, index: position }));
-          order = moved(order, [id], position);
+      }
+      // Each tab in turn; a block whose group Chrome has not created yet moves the same way.
+      for (const [offset, id] of ids.entries()) {
+        if (order[position + offset] !== id) {
+          const index = position + offset;
+          await step(
+            run,
+            run.api.moveTabs({ tabIds: [id], windowId: window.id, index, from: window.id }),
+          );
+          order = moved(order, [id], index);
         }
       }
     }

@@ -10,7 +10,7 @@ import { converge, type Pace } from "../converge";
 import type { Refused } from "../guards";
 import { PlanError, planUndo, SkipReason, type Plan, type Skip } from "../plan";
 import type { Snapshot } from "../protocol";
-import { findWindow } from "../target";
+import { findWindow, tabsById } from "../target";
 import type { UndoHistory } from "../undo";
 
 /** A change failed after it may have changed some tabs. */
@@ -77,14 +77,27 @@ export async function runChange(
     case ChangeMode.Undo:
       break;
   }
-  const result = await converge(deps.api, plan.targets, deps.pace).catch((error: unknown) => {
+  const result = await converge(
+    deps.api,
+    plan.targets,
+    crossWindow(plan, snapshot),
+    deps.pace,
+  ).catch((error: unknown) => {
+    // The change may have applied in part, so its entry stays for undo.
+    if (mode === ChangeMode.Apply) deps.history.trim();
     const remedy =
       mode === ChangeMode.Undo
         ? "Part of the undo may have applied; run undo again to finish it."
         : "Part of the change may have applied; run undo to revert it.";
     throw new PartialChangeError(`${describeError(error)}. ${remedy}`);
   });
-  settleHistory(deps.history, mode, result.changed, result.mismatches.length === 0);
+  try {
+    settleHistory(deps.history, mode, result.changed, result.mismatches.length === 0);
+  } catch (error) {
+    throw new PartialChangeError(
+      `the ${mode === ChangeMode.Undo ? "undo" : "change"} applied, but the undo history could not be updated: ${describeError(error)}`,
+    );
+  }
   return {
     kind: OutcomeKind.Applied,
     changed: result.changed,
@@ -100,6 +113,21 @@ export async function runChange(
     mismatches: result.mismatches,
     groupIds: Object.fromEntries(result.groupIds),
   };
+}
+
+/** The tabs the plan moves between windows: each target's tabs now in another window. */
+function crossWindow(plan: Plan, snapshot: Snapshot): Set<number> {
+  const tabs = tabsById(snapshot);
+  return new Set(
+    plan.targets.flatMap((target) =>
+      target.slots
+        .filter((slot) => {
+          const tab = tabs[slot.tabId];
+          return tab !== undefined && tab.windowId !== target.windowId;
+        })
+        .map((slot) => slot.tabId),
+    ),
+  );
 }
 
 /**

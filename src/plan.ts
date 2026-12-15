@@ -301,11 +301,16 @@ export function planEditGroup(snapshot: Snapshot, groupId: number, changes: Grou
  */
 export function planUndo(snapshot: Snapshot, before: readonly Window[]): Plan {
   const now = tabsById(snapshot);
-  // A tab another window takes back is not a newcomer where it is now.
+  // A tab another window takes back is not a newcomer where it is now. Only windows still
+  // open take tabs back.
   const restoredAnywhere = new Set(
-    before.flatMap((old) =>
-      old.tabs.filter((tab) => undoSkipReason(tab, old.id, now) === undefined).map((tab) => tab.id),
-    ),
+    before
+      .filter((old) => findWindow(snapshot, old.id))
+      .flatMap((old) =>
+        old.tabs
+          .filter((tab) => undoSkipReason(tab, old.id, now) === undefined)
+          .map((tab) => tab.id),
+      ),
   );
   const windows = before.map((old) => {
     const current = findWindow(snapshot, old.id);
@@ -387,13 +392,19 @@ function undoWindow(
   const holdsActive = (key: string) =>
     slots.some((slot) => slot.groupKey === key && now[slot.tabId]?.active);
   const groups: TargetGroup[] = [
-    ...old.groups.map((group) => ({
-      key: existingKey(group.id),
-      existingId: group.id,
-      title: group.title,
-      color: group.color,
-      collapsed: group.collapsed && !holdsActive(existingKey(group.id)),
-    })),
+    // A group none of whose original tabs come back keeps the properties it has now.
+    ...old.groups.map((oldGroup) => {
+      const group = restoredKeys.has(existingKey(oldGroup.id))
+        ? oldGroup
+        : (current.groups.find((candidate) => candidate.id === oldGroup.id) ?? oldGroup);
+      return {
+        key: existingKey(group.id),
+        existingId: group.id,
+        title: group.title,
+        color: group.color,
+        collapsed: group.collapsed && !holdsActive(existingKey(group.id)),
+      };
+    }),
     ...current.groups
       .filter((group) => !oldGroupIds.has(group.id))
       .map((group) => ({
