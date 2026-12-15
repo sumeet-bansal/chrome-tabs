@@ -1,0 +1,201 @@
+/**
+ * The extension's primitives over chrome.tabs and chrome.tabGroups. Each checks its refusals
+ * against live state right before calling Chrome, and passes over tabs that no longer exist.
+ * Emptying a window (which would close it) needs its active tab to leave, which
+ * `moveRefusals` already refuses.
+ */
+import * as z from "zod";
+
+import {
+  collapseRefusals,
+  describeRefusal,
+  groupRefusals,
+  moveRefusals,
+  type Refused,
+} from "../guards";
+import {
+  GroupColor,
+  Method,
+  methods,
+  NO_GROUP,
+  type Group,
+  type Params,
+  type Result,
+  type Snapshot,
+  type Tab,
+  type Window,
+} from "../protocol";
+import { VERSION } from "../names";
+
+export class RefusedError extends Error {}
+
+function refuse(refusals: readonly Refused[]): void {
+  if (refusals.length > 0) throw new RefusedError(refusals.map(describeRefusal).join("; "));
+}
+
+const ColorSchema = z.enum(GroupColor);
+
+function toColor(color: string): GroupColor {
+  const parsed = ColorSchema.safeParse(color);
+  if (!parsed.success) throw new Error(`Chrome reported an unknown group color "${color}"`);
+  return parsed.data;
+}
+
+function toTab(tab: chrome.tabs.Tab): Tab | undefined {
+  if (tab.id === undefined || tab.incognito) return undefined;
+  return {
+    id: tab.id,
+    windowId: tab.windowId,
+    index: tab.index,
+    url: tab.url ?? tab.pendingUrl ?? "",
+    title: tab.title ?? "",
+    pinned: tab.pinned,
+    active: tab.active,
+    audible: tab.audible ?? false,
+    discarded: tab.discarded,
+    groupId: tab.groupId,
+    lastAccessed: tab.lastAccessed,
+    openerTabId: tab.openerTabId,
+  };
+}
+
+function toGroup(tabGroup: chrome.tabGroups.TabGroup): Group {
+  return {
+    id: tabGroup.id,
+    windowId: tabGroup.windowId,
+    title: tabGroup.title ?? "",
+    color: toColor(tabGroup.color),
+    collapsed: tabGroup.collapsed,
+  };
+}
+
+export async function snapshot(): Promise<Snapshot> {
+  const [windows, groups] = await Promise.all([
+    chrome.windows.getAll({ populate: true, windowTypes: ["normal"] }),
+    chrome.tabGroups.query({}),
+  ]);
+  const visible = windows.filter((window) => !window.incognito && window.id !== undefined);
+  return {
+    extensionVersion: VERSION,
+    windows: visible.map((window): Window => ({
+      id: window.id ?? -1,
+      focused: window.focused,
+      tabs: (window.tabs ?? []).flatMap((tab) => toTab(tab) ?? []),
+      groups: groups.filter((candidate) => candidate.windowId === window.id).map(toGroup),
+    })),
+  };
+}
+
+/** The open, non-incognito tabs among `tabIds`, and the ids that are not. */
+async function liveTabs(tabIds: readonly number[]): Promise<{ tabs: Tab[]; skipped: number[] }> {
+  const found = await Promise.all(
+    tabIds.map((id) =>
+      chrome.tabs.get(id).then(
+        (tab) => toTab(tab),
+        () => undefined,
+      ),
+    ),
+  );
+  const tabs = found.flatMap((tab) => tab ?? []);
+  const open = new Set(tabs.map((tab) => tab.id));
+  return { tabs, skipped: tabIds.filter((id) => !open.has(id)) };
+}
+
+async function normalWindow(windowId: number): Promise<chrome.windows.Window> {
+  const window = await chrome.windows.get(windowId).catch(() => undefined);
+  if (!window || window.incognito || window.type !== "normal") {
+    throw new Error(`no open window ${windowId}`);
+  }
+  return window;
+}
+
+async function liveGroup(groupId: number): Promise<chrome.tabGroups.TabGroup> {
+  const found = await chrome.tabGroups.get(groupId).catch(() => undefined);
+  if (!found) throw new Error(`no open group ${groupId}`);
+  await normalWindow(found.windowId);
+  return found;
+}
+
+const nonEmpty = (ids: readonly number[]): [number, ...number[]] | undefined => {
+  const [first, ...rest] = ids;
+  return first === undefined ? undefined : [first, ...rest];
+};
+
+export async function group(params: Params<Method.Group>): Promise<Result<Method.Group>> {
+  const { tabs, skipped } = await liveTabs(params.tabIds);
+  const ids = nonEmpty(tabs.map((tab) => tab.id));
+  if ("groupId" in params) {
+    const existing = await liveGroup(params.groupId);
+    refuse(groupRefusals(tabs, existing.windowId, existing.collapsed));
+    if (ids) await chrome.tabs.group({ tabIds: ids, groupId: existing.id });
+    return { groupId: existing.id, skipped };
+  }
+  await normalWindow(params.windowId);
+  refuse(groupRefusals(tabs, params.windowId, false));
+  if (!ids) throw new Error("none of the tabs to group are open");
+  const groupId = await chrome.tabs.group({
+    tabIds: ids,
+    createProperties: { windowId: params.windowId },
+  });
+  return { groupId, skipped };
+}
+
+export async function ungroup(params: Params<Method.Ungroup>): Promise<Result<Method.Ungroup>> {
+  const { tabs, skipped } = await liveTabs(params.tabIds);
+  const ids = nonEmpty(tabs.filter((tab) => tab.groupId !== NO_GROUP).map((tab) => tab.id));
+  if (ids) await chrome.tabs.ungroup(ids);
+  return { skipped };
+}
+
+export async function moveTabs(params: Params<Method.MoveTabs>): Promise<Result<Method.MoveTabs>> {
+  await normalWindow(params.windowId);
+  const { tabs, skipped } = await liveTabs(params.tabIds);
+  refuse(moveRefusals(tabs, params.windowId));
+  const ids = tabs.map((tab) => tab.id);
+  if (ids.length > 0)
+    await chrome.tabs.move(ids, { windowId: params.windowId, index: params.index });
+  return { skipped };
+}
+
+export async function moveGroup(
+  params: Params<Method.MoveGroup>,
+): Promise<Result<Method.MoveGroup>> {
+  const existing = await liveGroup(params.groupId);
+  await chrome.tabGroups.move(existing.id, { index: params.index });
+  return {};
+}
+
+export async function updateGroup(
+  params: Params<Method.UpdateGroup>,
+): Promise<Result<Method.UpdateGroup>> {
+  const existing = await liveGroup(params.groupId);
+  if (params.collapsed === true && !existing.collapsed) {
+    const members = await chrome.tabs.query({ groupId: existing.id });
+    refuse(collapseRefusals(members.flatMap((tab) => toTab(tab) ?? [])));
+  }
+  await chrome.tabGroups.update(existing.id, {
+    title: params.title,
+    color: params.color,
+    collapsed: params.collapsed,
+  });
+  return {};
+}
+
+/** Runs one request: parses its params for the method and calls the primitive. */
+export async function dispatch(method: Method, params: unknown): Promise<object> {
+  switch (method) {
+    case Method.Snapshot:
+      methods[method].params.parse(params);
+      return snapshot();
+    case Method.Group:
+      return group(methods[method].params.parse(params));
+    case Method.Ungroup:
+      return ungroup(methods[method].params.parse(params));
+    case Method.MoveTabs:
+      return moveTabs(methods[method].params.parse(params));
+    case Method.MoveGroup:
+      return moveGroup(methods[method].params.parse(params));
+    case Method.UpdateGroup:
+      return updateGroup(methods[method].params.parse(params));
+  }
+}
