@@ -10,7 +10,7 @@ and docs follow the `side-project-guidelines` skill: load it before changing any
   `dist/chrome-tabs` and `dist/chrome-tabs-host`.
 - `bun run check`: types, lint, format, the build, then every test.
 - `bun test test/unit`: the pure planners, guards and framing, in under a second.
-- `bun test test/browser`: the headless Chromium tests, about 65 seconds, against the files
+- `bun test test/browser`: the headless Chromium tests, a little over a minute, against the files
   already in `dist/`. Rebuild first after a source change.
 - `bun run install-local`: builds, registers the native host with the user's Chrome, links the
   command into `~/.local/bin`, and prints the folder to load in `chrome://extensions` (Developer
