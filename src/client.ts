@@ -69,7 +69,7 @@ export class HostClient implements TabsApi {
           holder.writer?.flush();
         },
         data(_socket, data) {
-          for (const decoded of decoder.push(data.toString())) {
+          for (const decoded of decoder.push(data)) {
             if (decoded.success) settle(pending, decoded.data);
           }
         },

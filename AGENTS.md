@@ -29,6 +29,7 @@ chrome-tabs apply <layout.json> [--dry-run]
 chrome-tabs undo
 ```
 
+- `status` succeeds only when a read round-trips through the extension.
 - Add `--json` for structured output. Errors then print `{"error": ...}` on stdout as well.
 - Exit status: 0 done; 1 an error, a refusal or no connection, with nothing changed unless the
   message says so; 2 the change applied but the windows differ from the plan.
@@ -54,7 +55,8 @@ chrome-tabs undo
 - `src/cli/change.ts` is the one sequence every change runs: plan, refuse or preview, record for
   undo, converge, report.
 - State lives in `~/Library/Application Support/chrome-tabs/` (0700): the socket, `undo.json`,
-  the change lock, and weekly JSONL logs in `logs/`.
+  `change.lock` (one change at a time), `host.lock` (one host, so one Chrome profile, at a time),
+  and weekly JSONL logs in `logs/`.
 - Environment: `CHROME_TABS_HOME` moves that directory, `CHROME_TABS_LOGS` the logs alone, and
   `CHROME_TABS_STEP_DELAY_MS` pauses between change steps so a test can act mid-change.
 

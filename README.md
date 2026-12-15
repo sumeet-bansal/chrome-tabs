@@ -70,7 +70,8 @@ current order and group.
 - Tabs are never closed or opened.
 - A layout arranges one window, and the tabs it names by id must already be in that window.
 - A change applies step by step, so a person rearranging tabs during it can leave a difference
-  from the plan. The command reports it and exits with status 2, and undo still works.
+  from the plan. The command reports it and exits with status 2, and undo still works. A tab moved
+  to another window during a change stays there and is reported.
 - Chrome keeps the extension running while the command's host is connected. If Chrome stops the
   extension anyway (as its developer tools can), the next browser event (a tab opening, closing,
   switching or loading) restarts it. Until then commands fail closed.

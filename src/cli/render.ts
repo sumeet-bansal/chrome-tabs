@@ -41,9 +41,12 @@ export function renderList(snapshot: Snapshot): string {
   return snapshot.windows.flatMap(renderWindow).join("\n");
 }
 
-export function renderStatus(status: HostStatus): string {
+export function renderStatus(
+  status: HostStatus,
+  counts: { windows: number; tabs: number },
+): string {
   return [
-    `connected: ${status.extensionVersion === null ? "host only (the extension has not said hello)" : "yes"}`,
+    `connected: yes, ${counts.windows} windows, ${counts.tabs} tabs`,
     `extension: ${status.extensionVersion ?? "unknown"}`,
     `host: ${status.hostVersion}`,
     ...(status.connectedAt ? [`since: ${status.connectedAt}`] : []),

@@ -109,11 +109,12 @@ async function normalWindow(windowId: number): Promise<chrome.windows.Window> {
   return window;
 }
 
-async function liveGroup(groupId: number): Promise<chrome.tabGroups.TabGroup> {
+/** The group, or undefined when it no longer exists or is not in a normal window. */
+async function liveGroup(groupId: number): Promise<chrome.tabGroups.TabGroup | undefined> {
   const found = await chrome.tabGroups.get(groupId).catch(() => undefined);
-  if (!found) throw new Error(`no open group ${groupId}`);
-  await normalWindow(found.windowId);
-  return found;
+  if (!found) return undefined;
+  const window = await normalWindow(found.windowId).catch(() => undefined);
+  return window ? found : undefined;
 }
 
 const nonEmpty = (ids: readonly number[]): [number, ...number[]] | undefined => {
@@ -126,13 +127,14 @@ export async function group(params: Params<Method.Group>): Promise<Result<Method
   const ids = nonEmpty(tabs.map((tab) => tab.id));
   if ("groupId" in params) {
     const existing = await liveGroup(params.groupId);
+    if (!existing) throw new Error(`no open group ${params.groupId}`);
     refuse(groupRefusals(tabs, existing.windowId, existing.collapsed));
     if (ids) await chrome.tabs.group({ tabIds: ids, groupId: existing.id });
     return { groupId: existing.id, skipped };
   }
   await normalWindow(params.windowId);
   refuse(groupRefusals(tabs, params.windowId, false));
-  if (!ids) throw new Error("none of the tabs to group are open");
+  if (!ids) return { groupId: NO_GROUP, skipped };
   const groupId = await chrome.tabs.group({
     tabIds: ids,
     createProperties: { windowId: params.windowId },
@@ -161,14 +163,16 @@ export async function moveGroup(
   params: Params<Method.MoveGroup>,
 ): Promise<Result<Method.MoveGroup>> {
   const existing = await liveGroup(params.groupId);
+  if (!existing) return { gone: true };
   await chrome.tabGroups.move(existing.id, { index: params.index });
-  return {};
+  return { gone: false };
 }
 
 export async function updateGroup(
   params: Params<Method.UpdateGroup>,
 ): Promise<Result<Method.UpdateGroup>> {
   const existing = await liveGroup(params.groupId);
+  if (!existing) return { gone: true };
   if (params.collapsed === true && !existing.collapsed) {
     const members = await chrome.tabs.query({ groupId: existing.id });
     refuse(collapseRefusals(members.flatMap((tab) => toTab(tab) ?? [])));
@@ -178,7 +182,7 @@ export async function updateGroup(
     color: params.color,
     collapsed: params.collapsed,
   });
-  return {};
+  return { gone: false };
 }
 
 /** Runs one request: parses its params for the method and calls the primitive. */

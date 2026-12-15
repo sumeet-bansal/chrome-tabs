@@ -4,7 +4,7 @@
  * relays each request to the extension: stdout and stdin carry Chrome's framing, so nothing
  * else may write to stdout.
  */
-import { chmodSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 
 import type { Socket } from "bun";
 
@@ -12,7 +12,8 @@ import { describeError } from "../describe-error";
 import { encodeLine, encodeNative, LineDecoder, NativeDecoder } from "../framing";
 import { createLogger, Echo } from "../logger";
 import { HOST_BINARY, LOGS_ENV, VERSION } from "../names";
-import { ensurePrivateHome, logsDir, socketPath } from "../paths";
+import { acquireLock, commandOf } from "../lock";
+import { ensurePrivateHome, hostLockPath, logsDir, socketPath } from "../paths";
 import { SocketWriter } from "../socket-writer";
 import {
   ClientRequestSchema,
@@ -80,27 +81,17 @@ function handle(client: Client, request: ClientRequest): void {
   }
 }
 
-/** True when another host already serves the socket: a second Chrome profile, say. */
-async function socketIsLive(path: string): Promise<boolean> {
-  try {
-    const probe = await Bun.connect({ unix: path, socket: { data() {} } });
-    probe.end();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function main(): Promise<void> {
   ensurePrivateHome();
-  const path = socketPath();
-  if (existsSync(path)) {
-    if (await socketIsLive(path)) {
-      log.error("another host serves the socket; exiting", { path });
-      process.exit(1);
-    }
-    rmSync(path, { force: true });
+  // One host per state directory: another Chrome profile's host may already serve it.
+  const lock = acquireLock(hostLockPath(), (pid) => commandOf(pid)?.includes(HOST_BINARY) ?? false);
+  if (!lock.acquired) {
+    log.error("another host serves the socket; exiting", { holderPid: lock.holderPid });
+    process.exit(1);
   }
+  const path = socketPath();
+  // Holding the lock, any socket left here belongs to a host that is gone.
+  rmSync(path, { force: true });
   const server = Bun.listen<ClientState>({
     unix: path,
     socket: {
@@ -114,7 +105,7 @@ async function main(): Promise<void> {
         client.data.writer.flush();
       },
       data(client, chunk) {
-        for (const decoded of client.data.decoder.push(chunk.toString())) {
+        for (const decoded of client.data.decoder.push(chunk)) {
           if (decoded.success) handle(client, decoded.data);
           else log.warn("ignored a malformed request");
         }
@@ -136,6 +127,7 @@ async function main(): Promise<void> {
     log.info("host exiting", { reason });
     server.stop(true);
     rmSync(path, { force: true });
+    lock.release();
     process.exit(0);
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));

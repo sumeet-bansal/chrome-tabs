@@ -35,6 +35,8 @@ export enum SkipReason {
   PinChanged = "pin-changed",
   WindowClosed = "window-closed",
   ActiveElsewhere = "active-elsewhere",
+  /** Moved to another window by someone else while the change ran. */
+  MovedAway = "moved-to-another-window",
 }
 
 export type Skip = { tabId: number; reason: SkipReason };
@@ -380,16 +382,17 @@ function undoWindow(
   const rest = newcomers
     .filter((tab) => !joiningIds.has(tab.id))
     .map((tab) => ({ tabId: tab.id, groupKey: keyOf(tab) }));
-  const nowActive = (groupId: number) =>
-    current.tabs.some((tab) => tab.active && tab.groupId === groupId) ||
-    restorable.some((tab) => tab.groupId === groupId && now[tab.id]?.active);
+  const slots = [...pinnedSlots, ...restoredSlots, ...rest];
+  // Collapsing a group that will hold the window's active tab would make Chrome switch tabs.
+  const holdsActive = (key: string) =>
+    slots.some((slot) => slot.groupKey === key && now[slot.tabId]?.active);
   const groups: TargetGroup[] = [
     ...old.groups.map((group) => ({
       key: existingKey(group.id),
       existingId: group.id,
       title: group.title,
       color: group.color,
-      collapsed: group.collapsed && !nowActive(group.id),
+      collapsed: group.collapsed && !holdsActive(existingKey(group.id)),
     })),
     ...current.groups
       .filter((group) => !oldGroupIds.has(group.id))
@@ -401,10 +404,6 @@ function undoWindow(
         collapsed: group.collapsed,
       })),
   ];
-  const target = pruneGroups({
-    windowId: old.id,
-    slots: [...pinnedSlots, ...restoredSlots, ...rest],
-    groups,
-  });
+  const target = pruneGroups({ windowId: old.id, slots, groups });
   return { target, skipped };
 }

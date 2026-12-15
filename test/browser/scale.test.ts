@@ -110,3 +110,36 @@ test("a tab closed mid-apply is skipped and reported, and the rest applies", asy
   }
   expect(after.windows[0]?.tabs.some((tab) => tab.id === doomed)).toBe(false);
 });
+
+test("a tab moved to another window mid-apply stays there and is reported", async () => {
+  const urls = Array.from({ length: 12 }, (_, i) => site.url(SECTIONS[i % 5] ?? "misc", i));
+  await browser.open(urls);
+  const otherWindow = await browser.worker.evaluate(
+    async (url: string) => (await chrome.windows.create({ url, focused: false }))?.id ?? 0,
+    site.url("elsewhere", 1),
+  );
+  const start = await browser.snapshot();
+  const wanderer = tabIdOf(start, urls.findLast((url) => url.includes("/misc/")) ?? "");
+
+  const running = browser.cli(["apply", layoutFile()], { [STEP_DELAY_ENV]: "300" });
+  const deadline = Date.now() + 10_000;
+  while (
+    (await browser.worker.evaluate(() => chrome.tabGroups.query({}), undefined)).length === 0
+  ) {
+    if (Date.now() > deadline) throw new Error("apply never created its first group");
+    await Bun.sleep(20);
+  }
+  await browser.worker.evaluate(
+    ([tabId, windowId]: [number, number]) => chrome.tabs.move(tabId, { windowId, index: -1 }),
+    [wanderer, otherWindow] as [number, number],
+  );
+  const applied = await running;
+
+  expect(applied.stderr).toBe("");
+  expect(applied.code).toBe(0);
+  expect(applied.stdout).toContain(`skipped tab ${wanderer}: moved-to-another-window`);
+  const after = await browser.snapshot();
+  expect(after.windows.find((w) => w.id === otherWindow)?.tabs.map((t) => t.id)).toContain(
+    wanderer,
+  );
+});

@@ -14,6 +14,10 @@ describe("matchesPattern", () => {
     ["https://example.test/a?b=1", "https://example.test/a?b=1", true],
     ["https://example.test/aXb", "https://example.test/a.b", false],
     ["https://example.test/a", "https://example.test/", false],
+    ["https://example.test/abcabd", "*abc*abd", true],
+    ["https://example.test/ab", "*ab*ab", false],
+    ["https://a.test/x", "*", true],
+    ["https://a.test/x", "**", true],
   ])("%s against %s", (url, pattern, expected) => {
     expect(matchesPattern(url, pattern)).toBe(expected);
   });
@@ -36,6 +40,12 @@ const mixed = window(
 );
 
 const layout = (value: unknown) => LayoutSchema.parse(value);
+
+test("a pattern of many wildcards against a long near-miss URL returns at once", () => {
+  const started = performance.now();
+  expect(matchesPattern(`https://${"a".repeat(5000)}`, `${"*a".repeat(30)}*b`)).toBe(false);
+  expect(performance.now() - started).toBeLessThan(50);
+});
 
 describe("planApply", () => {
   test("puts layout groups first in order, then the rest in their current order", () => {

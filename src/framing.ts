@@ -63,11 +63,13 @@ export function encodeLine(message: object): string {
 
 export class LineDecoder<S extends z.ZodType> {
   private buffered = "";
+  // Streaming, so a character split across two chunks decodes whole.
+  private readonly text = new TextDecoder();
 
   constructor(private readonly schema: S) {}
 
-  push(chunk: string): Decoded<z.output<S>>[] {
-    const lines = (this.buffered + chunk).split("\n");
+  push(chunk: Uint8Array): Decoded<z.output<S>>[] {
+    const lines = (this.buffered + this.text.decode(chunk, { stream: true })).split("\n");
     this.buffered = lines.pop() ?? "";
     return lines.filter((line) => line.trim() !== "").map((line) => parseJson(this.schema, line));
   }

@@ -119,8 +119,16 @@ describe("verifyTargets", () => {
 test("the undo history keeps the newest entries up to its depth", () => {
   const history = new UndoHistory(join(mkdtempSync(join(tmpdir(), "ct-undo-")), "undo.json"));
   expect(history.latest()).toBeUndefined();
-  for (let i = 0; i < UNDO_DEPTH + 5; i++) history.push({ command: `c${i}`, at: "t", windows: [] });
+  for (let i = 0; i < UNDO_DEPTH + 5; i++) {
+    history.push({ command: `c${i}`, at: "t", windows: [] });
+    history.trim();
+  }
   expect(history.entries()).toHaveLength(UNDO_DEPTH);
+  // A change that changed nothing is dropped without costing the oldest entry.
+  history.push({ command: "no-op", at: "t", windows: [] });
+  history.drop();
+  expect(history.entries()).toHaveLength(UNDO_DEPTH);
+  expect(history.entries()[0]?.command).toBe("c5");
   expect(history.latest()?.command).toBe(`c${UNDO_DEPTH + 4}`);
   history.drop();
   expect(history.latest()?.command).toBe(`c${UNDO_DEPTH + 3}`);

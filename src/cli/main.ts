@@ -27,7 +27,14 @@ import {
 } from "../plan";
 import { GroupColor, type Snapshot } from "../protocol";
 import { UndoHistory } from "../undo";
-import { ChangeMode, OutcomeKind, runChange, type ChangeRequest, type Outcome } from "./change";
+import {
+  ChangeMode,
+  OutcomeKind,
+  PartialChangeError,
+  runChange,
+  type ChangeRequest,
+  type Outcome,
+} from "./change";
 import { renderList, renderOutcome, renderStatus } from "./render";
 
 /** How long one request to Chrome may take before the command gives up. */
@@ -250,6 +257,9 @@ function outcomeExit(outcome: Outcome): number {
 
 async function run(args: Args): Promise<Printed> {
   const command = parseCommand(args.positionals[0]);
+  if (args.values["dry-run"] && command !== Command.Apply) {
+    throw new UsageError("--dry-run works with apply only");
+  }
   // Parse every argument before connecting, so a usage error never waits on Chrome.
   const request =
     command === Command.Status || command === Command.List
@@ -261,10 +271,16 @@ async function run(args: Args): Promise<Printed> {
     switch (command) {
       case Command.Status: {
         const status = await client.status();
+        // A round trip through the extension: the host alone answering proves nothing.
+        const snapshot = await client.snapshot();
+        const counts = {
+          windows: snapshot.windows.length,
+          tabs: snapshot.windows.reduce((sum, window) => sum + window.tabs.length, 0),
+        };
         return {
-          text: renderStatus(status),
-          json: status,
-          exitCode: status.extensionVersion ? 0 : 1,
+          text: renderStatus(status, counts),
+          json: { ...status, ...counts },
+          exitCode: 0,
         };
       }
       case Command.List: {
@@ -300,7 +316,8 @@ function errorExit(error: unknown, json: boolean): number {
     error instanceof PlanError ||
     error instanceof NotConnectedError ||
     error instanceof TimeoutError ||
-    error instanceof RemoteError;
+    error instanceof RemoteError ||
+    error instanceof PartialChangeError;
   const message = describeError(error);
   log.error("command failed", { error: message, known });
   if (json) console.log(JSON.stringify({ error: message }));

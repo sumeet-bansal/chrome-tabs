@@ -5,12 +5,16 @@
 import { uniqBy } from "es-toolkit";
 
 import type { TabsApi } from "../client";
+import { describeError } from "../describe-error";
 import { converge, type Pace } from "../converge";
 import type { Refused } from "../guards";
 import { PlanError, planUndo, SkipReason, type Plan, type Skip } from "../plan";
 import type { Snapshot } from "../protocol";
 import { findWindow } from "../target";
 import type { UndoHistory } from "../undo";
+
+/** A change failed after it may have changed some tabs. */
+export class PartialChangeError extends Error {}
 
 export enum ChangeMode {
   /** Change the tabs and record the change for undo. */
@@ -73,20 +77,50 @@ export async function runChange(
     case ChangeMode.Undo:
       break;
   }
-  const result = await converge(deps.api, plan.targets, deps.pace);
-  // Undo consumes its entry; a change that changed nothing leaves nothing to undo.
-  if (mode === ChangeMode.Undo || !result.changed) deps.history.drop();
+  const result = await converge(deps.api, plan.targets, deps.pace).catch((error: unknown) => {
+    const remedy =
+      mode === ChangeMode.Undo
+        ? "Part of the undo may have applied; run undo again to finish it."
+        : "Part of the change may have applied; run undo to revert it.";
+    throw new PartialChangeError(`${describeError(error)}. ${remedy}`);
+  });
+  settleHistory(deps.history, mode, result.changed, result.mismatches.length === 0);
   return {
     kind: OutcomeKind.Applied,
     changed: result.changed,
     skipped: uniqBy(
-      [...plan.skipped, ...result.closed.map((tabId) => ({ tabId, reason: SkipReason.Closed }))],
+      [
+        ...plan.skipped,
+        ...result.closed.map((tabId) => ({ tabId, reason: SkipReason.Closed })),
+        ...result.departed.map((tabId) => ({ tabId, reason: SkipReason.MovedAway })),
+      ],
       (skip) => skip.tabId,
     ),
     emptyGroups: plan.emptyGroups,
     mismatches: result.mismatches,
     groupIds: Object.fromEntries(result.groupIds),
   };
+}
+
+/**
+ * A change that changed nothing leaves nothing to undo. An undo consumes its entry once it
+ * fully applied, and keeps it otherwise so running undo again finishes it.
+ */
+function settleHistory(
+  history: UndoHistory,
+  mode: ChangeMode.Apply | ChangeMode.Undo,
+  changed: boolean,
+  verified: boolean,
+): void {
+  switch (mode) {
+    case ChangeMode.Apply:
+      if (changed) history.trim();
+      else history.drop();
+      return;
+    case ChangeMode.Undo:
+      if (verified) history.drop();
+      return;
+  }
 }
 
 function planFor(deps: ChangeDeps, request: ChangeRequest, snapshot: Snapshot): Plan {

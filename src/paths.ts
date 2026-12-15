@@ -16,6 +16,7 @@ export function homeDir(): string {
 export const socketPath = (): string => join(homeDir(), "host.sock");
 export const undoPath = (): string => join(homeDir(), "undo.json");
 export const lockPath = (): string => join(homeDir(), "change.lock");
+export const hostLockPath = (): string => join(homeDir(), "host.lock");
 export const logsDir = (): string => join(homeDir(), "logs");
 
 /** Creates the state directory readable by this user only, and refuses one another user owns. */

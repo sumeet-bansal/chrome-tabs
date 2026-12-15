@@ -80,6 +80,8 @@ export type Snapshot = z.output<typeof SnapshotSchema>;
 
 /** Tabs a primitive passed over because they no longer exist. */
 const Skipped = z.object({ skipped: z.array(Id) });
+/** Whether the group a primitive named no longer exists, so nothing was done. */
+const Gone = z.object({ gone: z.boolean() });
 
 export const methods = {
   [Method.Snapshot]: { params: z.object({}), result: SnapshotSchema },
@@ -88,6 +90,7 @@ export const methods = {
       z.object({ tabIds: TabIds, groupId: Id }),
       z.object({ tabIds: TabIds, windowId: Id }),
     ]),
+    /** `groupId` is NO_GROUP when none of the tabs to put in a new group were open. */
     result: Skipped.extend({ groupId: Id }),
   },
   [Method.Ungroup]: { params: z.object({ tabIds: TabIds }), result: Skipped },
@@ -97,7 +100,7 @@ export const methods = {
   },
   [Method.MoveGroup]: {
     params: z.object({ groupId: Id, index: z.number().int().nonnegative() }),
-    result: z.object({}),
+    result: Gone,
   },
   [Method.UpdateGroup]: {
     params: z.object({
@@ -106,7 +109,7 @@ export const methods = {
       color: z.enum(GroupColor).optional(),
       collapsed: z.boolean().optional(),
     }),
-    result: z.object({}),
+    result: Gone,
   },
 } as const satisfies Record<Method, { params: z.ZodType; result: z.ZodType }>;
 

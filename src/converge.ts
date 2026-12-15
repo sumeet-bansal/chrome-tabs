@@ -1,9 +1,10 @@
 /**
  * Carries out targets through the extension's primitives, then reads the windows back and
  * checks them. A pass that leaves differences runs again from a fresh read, which also absorbs
- * tabs that close while it runs.
+ * tabs that close while it runs. Only tabs the plan moves between windows are moved between
+ * windows: one a person moves elsewhere during the change stays where it went.
  */
-import { isEqual, keyBy } from "es-toolkit";
+import { isEqual, keyBy, partition } from "es-toolkit";
 
 import type { TabsApi } from "./client";
 import { NO_GROUP, type Snapshot, type Window } from "./protocol";
@@ -16,6 +17,8 @@ export type ConvergeResult = {
   groupIds: Map<string, number>;
   /** Tabs that closed before or while they were changed. */
   closed: number[];
+  /** Tabs moved to another window by someone else during the change, and left there. */
+  departed: number[];
   mismatches: string[];
   /** Whether any primitive changed anything. */
   changed: boolean;
@@ -28,6 +31,9 @@ type Run = {
   api: TabsApi;
   pace: Pace;
   closed: Set<number>;
+  departed: Set<number>;
+  /** The tabs the plan moves into each target window, read when the change starts. */
+  incoming: Set<number> | undefined;
   groupIds: Map<string, number>;
   changes: number;
 };
@@ -37,7 +43,15 @@ export async function converge(
   targets: readonly WindowTarget[],
   pace: Pace,
 ): Promise<ConvergeResult> {
-  const run: Run = { api, pace, closed: new Set(), groupIds: new Map(), changes: 0 };
+  const run: Run = {
+    api,
+    pace,
+    closed: new Set(),
+    departed: new Set(),
+    incoming: undefined,
+    groupIds: new Map(),
+    changes: 0,
+  };
   let mismatches: string[] = [];
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     await convergePass(run, targets);
@@ -49,6 +63,7 @@ export async function converge(
   return {
     groupIds: run.groupIds,
     closed: [...run.closed],
+    departed: [...run.departed],
     mismatches,
     changed: run.changes > 0,
   };
@@ -64,14 +79,25 @@ function noteClosed(run: Run, targets: readonly WindowTarget[], snapshot: Snapsh
 function liveTargets(run: Run, targets: readonly WindowTarget[]): WindowTarget[] {
   return targets.map((target) => ({
     ...target,
-    slots: target.slots.filter((slot) => !run.closed.has(slot.tabId)),
+    slots: target.slots.filter(
+      (slot) => !run.closed.has(slot.tabId) && !run.departed.has(slot.tabId),
+    ),
   }));
 }
 
-async function step<T extends { skipped?: number[] }>(run: Run, call: Promise<T>): Promise<T> {
+/**
+ * Runs one primitive. It counts as a change unless every tab it named had closed or the group
+ * it named was gone, in which case Chrome was not called.
+ */
+async function step<T extends { skipped?: number[]; gone?: boolean }>(
+  run: Run,
+  call: Promise<T>,
+  tabCount = 1,
+): Promise<T> {
   const result = await call;
-  for (const id of result.skipped ?? []) run.closed.add(id);
-  run.changes += 1;
+  const skipped = result.skipped ?? [];
+  for (const id of skipped) run.closed.add(id);
+  if (!result.gone && skipped.length < tabCount) run.changes += 1;
   await run.pace();
   return result;
 }
@@ -84,14 +110,23 @@ async function fresh(run: Run, targets: readonly WindowTarget[]): Promise<Snapsh
 
 async function convergePass(run: Run, targets: readonly WindowTarget[]): Promise<void> {
   const start = await fresh(run, targets);
+  const elsewhere = (target: WindowTarget) => {
+    const here = new Set(findWindow(start, target.windowId)?.tabs.map((tab) => tab.id));
+    return target.slots.map((slot) => slot.tabId).filter((id) => !here.has(id));
+  };
+  run.incoming ??= new Set(liveTargets(run, targets).flatMap(elsewhere));
   for (const target of liveTargets(run, targets)) {
     const window = findWindow(start, target.windowId);
-    const here = new Set(window?.tabs.map((tab) => tab.id));
-    const incoming = target.slots.filter((slot) => !here.has(slot.tabId)).map((slot) => slot.tabId);
+    const [incoming, departed] = partition(
+      elsewhere(target),
+      (id) => run.incoming?.has(id) ?? false,
+    );
+    for (const id of departed) run.departed.add(id);
     if (window && incoming.length > 0) {
       await step(
         run,
         run.api.moveTabs({ tabIds: incoming, windowId: window.id, index: window.tabs.length }),
+        incoming.length,
       );
     }
   }
@@ -120,7 +155,9 @@ async function ungroupStep(run: Run, targets: readonly WindowTarget[], target: W
     .filter((slot) => slot.groupKey === undefined && tabs[slot.tabId]?.groupId !== NO_GROUP)
     .map((slot) => slot.tabId);
   const [first, ...rest] = leaving;
-  if (first !== undefined) await step(run, run.api.ungroup({ tabIds: [first, ...rest] }));
+  if (first !== undefined) {
+    await step(run, run.api.ungroup({ tabIds: [first, ...rest] }), leaving.length);
+  }
 }
 
 async function groupStep(run: Run, targets: readonly WindowTarget[], target: WindowTarget) {
@@ -143,7 +180,15 @@ async function groupStep(run: Run, targets: readonly WindowTarget[], target: Win
           members.filter((id) => tabs[id]?.groupId !== existing.id),
           tabs,
         )
-      : (await step(run, run.api.group({ tabIds: [first, ...rest], windowId: window.id }))).groupId;
+      : (
+          await step(
+            run,
+            run.api.group({ tabIds: [first, ...rest], windowId: window.id }),
+            members.length,
+          )
+        ).groupId;
+    // Every member closed before Chrome could group them.
+    if (groupId === NO_GROUP) continue;
     run.groupIds.set(group.key, groupId);
     const actual = existing ?? { title: undefined, color: undefined };
     if (actual.title !== group.title || actual.color !== group.color) {
@@ -164,7 +209,7 @@ async function joinGroup(
   if (group.collapsed && joining.some((id) => tabs[id]?.active)) {
     await step(run, run.api.updateGroup({ groupId: group.id, collapsed: false }));
   }
-  await step(run, run.api.group({ tabIds: [first, ...rest], groupId: group.id }));
+  await step(run, run.api.group({ tabIds: [first, ...rest], groupId: group.id }), joining.length);
   return group.id;
 }
 

@@ -40,12 +40,24 @@ export const LayoutSchema = z.object({
 });
 export type Layout = z.output<typeof LayoutSchema>;
 
+/**
+ * Whether the whole URL matches the pattern, where `*` matches any run of characters. Matching
+ * each literal part at its leftmost place is exact for `*`-only patterns, and linear.
+ */
 export function matchesPattern(url: string, pattern: string): boolean {
-  const source = pattern
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${source}$`).test(url);
+  const [first = "", ...others] = pattern.split("*");
+  const last = others.pop();
+  if (last === undefined) return url === pattern;
+  if (url.length < first.length + last.length) return false;
+  if (!url.startsWith(first) || !url.endsWith(last)) return false;
+  const end = url.length - last.length;
+  let at = first.length;
+  for (const middle of others) {
+    const found = url.indexOf(middle, at);
+    if (found === -1 || found + middle.length > end) return false;
+    at = found + middle.length;
+  }
+  return true;
 }
 
 function layoutWindow(snapshot: Snapshot, layout: Layout): Window {

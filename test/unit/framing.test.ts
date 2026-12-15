@@ -40,10 +40,15 @@ test("native framing refuses a message over Chrome's limit", () => {
 
 test("line framing splits on newlines and reports bad lines without throwing", () => {
   const decoder = new LineDecoder(Message);
-  const text = `${encodeLine({ id: 1, text: "a" })}not json\n${encodeLine({ id: "x" })}`;
-  const first = decoder.push(text.slice(0, 7));
-  const rest = decoder.push(text.slice(7));
-  const all = [...first, ...rest];
+  const text = `${encodeLine({ id: 1, text: "Lesezeichen ✓ 🗂" })}not json\n${encodeLine({ id: "x" })}`;
+  const bytes = new TextEncoder().encode(text);
+  // Every split point, including inside the multibyte characters.
+  for (let split = 1; split < bytes.length; split++) {
+    const fresh = new LineDecoder(Message);
+    const decoded = [...fresh.push(bytes.subarray(0, split)), ...fresh.push(bytes.subarray(split))];
+    expect(decoded[0]).toEqual({ success: true, data: { id: 1, text: "Lesezeichen ✓ 🗂" } });
+  }
+  const all = decoder.push(bytes);
   expect(all).toHaveLength(3);
   expect(all[0]?.success).toBe(true);
   expect(all[1]).toEqual({ success: false, notJson: "not json" });

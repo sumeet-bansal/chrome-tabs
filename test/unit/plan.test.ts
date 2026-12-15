@@ -281,6 +281,24 @@ describe("planUndo", () => {
     expect(plan.refusals).toEqual([]);
   });
 
+  test("collapses a group again once undo takes the active tab back out of it", () => {
+    const after = window(
+      1,
+      [
+        tab(1, { pinned: true }),
+        tab(2, { groupId: 7 }),
+        tab(3, { groupId: 7 }),
+        tab(4, { groupId: 7, active: true }),
+        tab(5),
+      ],
+      [group(7, "A", { color: GroupColor.Pink })],
+    );
+    const plan = planUndo(snapshot(after), [before]);
+    expect(only(plan)).toBe("1 [A: 2 3] 4 5");
+    expect(plan.targets[0]?.groups[0]?.collapsed).toBe(true);
+    expect(plan.refusals).toEqual([]);
+  });
+
   test("leaves a restored group expanded while it holds the active tab", () => {
     const after = window(1, [
       tab(1, { pinned: true }),

@@ -27,8 +27,17 @@ export class UndoHistory {
     return HistorySchema.parse(JSON.parse(readFileSync(this.file, "utf8"))).entries;
   }
 
+  /**
+   * Adds an entry for a change about to run. It may briefly make UNDO_DEPTH + 1 entries, so a
+   * change that turns out to change nothing can be dropped without losing the oldest one.
+   */
   push(entry: UndoEntry): void {
-    this.write([...this.entries(), entry].slice(-UNDO_DEPTH));
+    this.write([...this.entries().slice(-UNDO_DEPTH), entry]);
+  }
+
+  /** Keeps the newest UNDO_DEPTH entries, once the newest change has happened. */
+  trim(): void {
+    this.write(this.entries().slice(-UNDO_DEPTH));
   }
 
   latest(): UndoEntry | undefined {
