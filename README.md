@@ -112,6 +112,7 @@ takes tabs away but can be undone; `focus` alone changes what is on screen.
 ## How it works
 
 ```mermaid
+%%{init: {"theme": "base", "fontFamily": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", "themeVariables": {"darkMode": false, "background": "#F8F7F2", "primaryColor": "#FFFEFB", "mainBkg": "#FFFEFB", "primaryBorderColor": "#08105E", "nodeBorder": "#08105E", "primaryTextColor": "#08105E", "textColor": "#08105E", "titleColor": "#08105E", "lineColor": "#2C69AA", "secondaryColor": "#F1EFE7", "tertiaryColor": "#F1EFE7", "clusterBkg": "#F1EFE7", "clusterBorder": "#D9D4C4", "edgeLabelBackground": "#F8F7F2", "fontFamily": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", "fontSize": "15px"}}}%%
 flowchart LR
   A[agent or job] -->|runs| C[chrome-tabs]
   C <-->|Unix socket| H[native host]
