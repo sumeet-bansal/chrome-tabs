@@ -8,7 +8,7 @@ import { uniqBy } from "es-toolkit";
 import { RemoteError, type TabsApi } from "../client";
 import { converge } from "../converge";
 import { describeError } from "../describe-error";
-import { ActiveTabs, describeRefusal, Refusal, type Refused } from "../guards";
+import { describeRefusal, Refusal, type Refused } from "../guards";
 import {
   attentionChanges,
   closedRecords,
@@ -56,7 +56,14 @@ export type TabsOutcome =
   | { kind: TabsOutcomeKind.ClosePlanned; tabs: Tab[]; skipped: Skip[] }
   | { kind: TabsOutcomeKind.Closed; tabs: ClosedTab[]; skipped: Skip[]; mismatches: string[] }
   | { kind: TabsOutcomeKind.Reopened; tabs: ReopenedTab[]; notes: string[]; mismatches: string[] }
-  | { kind: TabsOutcomeKind.Focused; tabId: number; windowId: number; mismatches: string[] };
+  | {
+      kind: TabsOutcomeKind.Focused;
+      tabId: number;
+      windowId: number;
+      mismatches: string[];
+      /** Why the windows could not be read back to check the focus, when they could not. */
+      unchecked: string | null;
+    };
 
 export type OpenRequest = OpenPlacement & {
   urls: readonly string[];
@@ -209,9 +216,8 @@ export async function runClose(
   tabIds: readonly number[],
   { force, dryRun }: { force: boolean; dryRun: boolean },
 ): Promise<TabsOutcome> {
-  const activeTabs = force ? ActiveTabs.Allow : ActiveTabs.RefuseOnScreen;
   const before = await deps.api.snapshot();
-  const plan = planClose(before, tabIds, activeTabs);
+  const plan = planClose(before, tabIds, force);
   if (plan.refusals.length > 0) {
     return {
       kind: OutcomeKind.Refused,
@@ -233,7 +239,7 @@ export async function runClose(
     tabs: closedRecords(before, plan.tabs),
   });
   const result = await deps.api
-    .closeTabs({ tabIds: [first, ...rest], activeTabs, reopenable: true })
+    .closeTabs({ tabIds: [first, ...rest], force, reopenable: true })
     .catch(async (error: unknown) => {
       const closed = await keepClosedOnly(deps).catch(() => undefined);
       throw closed === undefined
@@ -302,13 +308,18 @@ export async function runFocus(deps: Pick<TabsDeps, "api">, tabId: number): Prom
   const before = await deps.api.snapshot();
   if (!tabsById(before)[tabId]) throw new PlanError(`tab ${tabId} is not open`);
   const { windowId } = await deps.api.focusTab({ tabId });
-  const after = await deps.api.snapshot();
+  // Chrome has raised the window by now: a failed read leaves the focus done but unchecked.
+  const after = await deps.api.snapshot().catch((error: unknown) => describeError(error));
+  if (typeof after === "string") {
+    return { kind: TabsOutcomeKind.Focused, tabId, windowId, mismatches: [], unchecked: after };
+  }
   const window = findWindow(after, windowId);
   const tab = window?.tabs.find((candidate) => candidate.id === tabId);
   return {
     kind: TabsOutcomeKind.Focused,
     tabId,
     windowId,
+    unchecked: null,
     mismatches: [
       ...(tab?.active ? [] : [`tab ${tabId} is not the active tab of window ${windowId}`]),
       ...(window?.focused ? [] : [`window ${windowId} is not focused`]),
@@ -344,12 +355,12 @@ export async function undoOpen(
     deps.history.drop();
     return { kind: TabsOutcomeKind.Closed, tabs: [], skipped, mismatches: [] };
   }
-  const plan = planClose(before, closing, ActiveTabs.RefuseAll);
+  const plan = planClose(before, closing, false);
   const refusals = plan.refusals.filter((r) => r.refusal !== Refusal.NotReopenable);
   if (refusals.length > 0) return { kind: OutcomeKind.Refused, refusals };
   const result = await deps.api.closeTabs({
     tabIds: [first, ...rest],
-    activeTabs: ActiveTabs.RefuseAll,
+    force: false,
     reopenable: false,
   });
   const afterSnapshot = await deps.api.snapshot();

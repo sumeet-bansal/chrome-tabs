@@ -229,13 +229,12 @@ export async function openTab(params: Params<Method.OpenTab>): Promise<Result<Me
 export async function closeTabs(
   params: Params<Method.CloseTabs>,
 ): Promise<Result<Method.CloseTabs>> {
-  const [{ tabs, skipped }, lastFocused, groups] = await Promise.all([
+  const [{ tabs, skipped }, groups] = await Promise.all([
     liveTabs(params.tabIds),
-    lastFocusedWindowId(),
     chrome.tabGroups.query({}),
   ]);
   refuse([
-    ...closeRefusals(tabs, lastFocused, params.activeTabs),
+    ...closeRefusals(tabs, params.force),
     ...(params.reopenable ? reopenRefusals(tabs) : []),
   ]);
   const ids = nonEmpty(tabs.map((tab) => tab.id));

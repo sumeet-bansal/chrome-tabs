@@ -3,7 +3,7 @@
  * which tabs `close` takes and refuses, where undo reopens closed tabs, and how a change left
  * the active tabs and the focused window.
  */
-import { ActiveTabs, closeRefusals, reopenRefusals, type Refused } from "./guards";
+import { closeRefusals, reopenRefusals, type Refused } from "./guards";
 import { PlanError, resolveTabs, windowOrThrow, type Skip } from "./plan";
 import type { ClosedTab, Snapshot, Tab, Window } from "./protocol";
 import { findWindow, pinnedCount, tabsById } from "./target";
@@ -53,16 +53,13 @@ export type ClosePlan = { tabs: Tab[]; skipped: Skip[]; refusals: Refused[] };
 export function planClose(
   snapshot: Snapshot,
   tabIds: readonly number[],
-  activeTabs: ActiveTabs,
+  force: boolean,
 ): ClosePlan {
   const { found, skipped } = resolveTabs(snapshot, tabIds);
   return {
     tabs: found,
     skipped,
-    refusals: [
-      ...closeRefusals(found, snapshot.lastFocusedWindowId, activeTabs),
-      ...reopenRefusals(found),
-    ],
+    refusals: [...closeRefusals(found, force), ...reopenRefusals(found)],
   };
 }
 

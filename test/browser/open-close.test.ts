@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from
 import { join } from "node:path";
 
 import { HostClient, RemoteError } from "../../src/client";
-import { ActiveTabs } from "../../src/guards";
 import type { Snapshot } from "../../src/protocol";
 import { arrangement, attention, Browser, Site, tabIdOf } from "./harness";
 import { removeTempDirs } from "../temp-dirs";
@@ -166,6 +165,33 @@ test("close refuses pinned tabs and the tab on screen, and --force closes the ta
   expect(tabCount(await browser.snapshot())).toBe(tabCount(before) - 1);
 });
 
+test("close refuses every window's active tab without --force, in the command and the extension", async () => {
+  const away = await secondWindow();
+  const before = await browser.snapshot();
+  expect(before.lastFocusedWindowId).not.toBe(away);
+  const awayActive = before.windows.find((w) => w.id === away)?.tabs.find((t) => t.active);
+  if (!awayActive) throw new Error("the second window has no active tab");
+  const refused = await browser.cli(["close", String(awayActive.id)]);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toContain(`tab ${awayActive.id} is the active tab of its window`);
+  const client = await HostClient.connect(join(browser.home, "host.sock"), 5000);
+  try {
+    const error = await client
+      .closeTabs({ tabIds: [awayActive.id], force: false, reopenable: true })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+    expect(String(error)).toContain("is the active tab of its window");
+  } finally {
+    client.close();
+  }
+  expect(arrangement(await browser.snapshot())).toEqual(arrangement(before));
+  const forced = await browser.cli(["close", String(awayActive.id), "--force"]);
+  expect(forced.code).toBe(0);
+  expect(tabCount(await browser.snapshot())).toBe(tabCount(before) - 1);
+});
+
 test("close --dry-run lists the tabs and closes nothing", async () => {
   const [news2] = await ids(1);
   const before = arrangement(await browser.snapshot());
@@ -289,7 +315,7 @@ test("the extension refuses a disallowed URL and an active tab even when the com
     }
     const [shop4] = await ids(3);
     const refused = await client
-      .closeTabs({ tabIds: [shop4 ?? -1], activeTabs: ActiveTabs.RefuseOnScreen, reopenable: true })
+      .closeTabs({ tabIds: [shop4 ?? -1], force: false, reopenable: true })
       .then(
         () => undefined,
         (caught: unknown) => caught,

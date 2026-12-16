@@ -78,9 +78,17 @@ const USAGE = `usage: ${COMMAND} <command> [--json]
                                            open tabs in the background
   close <tabId...> [--dry-run] [--force]   close tabs; undo reopens them
   focus <tabId>                            show a tab: activate it and raise its window
-  undo                                     revert the last change (not focus)
+  undo                                     revert the newest change by any caller (not focus)
 
-colors: ${Object.values(GroupColor).join(", ")}`;
+colors: ${Object.values(GroupColor).join(", ")}
+
+for agents:
+  close   only tab ids the person gave you, or tabs your task opened that still show the
+          address they opened on; otherwise show close --dry-run and get a yes. --force only
+          when the person asked to close a tab they are looking at.
+  focus   only when the person asked to be shown something; never from a scheduled job.
+  undo    reverts the newest change by any caller. To clean up your own task, close the ids
+          you opened.`;
 
 class UsageError extends Error {}
 
@@ -311,7 +319,8 @@ type Printed = { text: string; json: unknown; exitCode: number };
 
 function outcomeExit(outcome: Outcome | TabsOutcome): number {
   if (outcome.kind === OutcomeKind.Refused) return 1;
-  return "mismatches" in outcome && outcome.mismatches.length > 0 ? 2 : 0;
+  const unchecked = "unchecked" in outcome && outcome.unchecked !== null;
+  return unchecked || ("mismatches" in outcome && outcome.mismatches.length > 0) ? 2 : 0;
 }
 
 /** The run for a command that changes tabs, parsed before anything connects. */

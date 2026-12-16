@@ -120,6 +120,9 @@ export function renderOutcome(outcome: Outcome | TabsOutcome): string {
     case TabsOutcomeKind.Focused:
       return [
         `focused tab ${outcome.tabId} in window ${outcome.windowId}`,
+        ...(outcome.unchecked === null
+          ? []
+          : [`NOT CHECKED: reading the windows back failed: ${outcome.unchecked}`]),
         ...mismatchLines(outcome.mismatches),
       ].join("\n");
     case OutcomeKind.Refused:

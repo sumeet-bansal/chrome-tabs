@@ -13,7 +13,7 @@ export enum Refusal {
   OtherWindow = "other-window",
   /** Chrome activates another tab when the active tab's group collapses. */
   CollapsesActive = "collapses-active",
-  /** Closing the tab the person is looking at changes what they see; `--force` allows it. */
+  /** Closing a window's active tab changes what that window shows; `--force` allows it. */
   ClosesActive = "closes-active",
   /** Undo could not open its URL again, so closing it could not be undone. */
   NotReopenable = "not-reopenable",
@@ -98,38 +98,15 @@ export function collapseRefusals(members: readonly TabFacts[]): Refused[] {
   return members.filter((tab) => tab.active).map(refused(Refusal.CollapsesActive));
 }
 
-/** Which active tabs a close refuses. */
-export enum ActiveTabs {
-  /** The tab on screen: the active tab of the window used last (`close`). */
-  RefuseOnScreen = "refuse-on-screen",
-  /** Every window's active tab, so no window's view changes (undo of `open`). */
-  RefuseAll = "refuse-all",
-  /** None (`close --force`). */
-  Allow = "allow",
-}
-
 /**
- * Closing these tabs. `lastFocusedWindowId` is null when Chrome cannot tell which window the
- * person used last; every window's active tab then counts as the one on screen.
+ * Closing these tabs. A window's active tab is the page that window shows, and a caller cannot
+ * tell which window the person is reading, so every window's active tab is refused unless
+ * `force`.
  */
-export function closeRefusals(
-  tabs: readonly TabFacts[],
-  lastFocusedWindowId: number | null,
-  activeTabs: ActiveTabs,
-): Refused[] {
-  const refusesActive = (tab: TabFacts): boolean => {
-    switch (activeTabs) {
-      case ActiveTabs.Allow:
-        return false;
-      case ActiveTabs.RefuseAll:
-        return tab.active;
-      case ActiveTabs.RefuseOnScreen:
-        return tab.active && (lastFocusedWindowId === null || tab.windowId === lastFocusedWindowId);
-    }
-  };
+export function closeRefusals(tabs: readonly TabFacts[], force: boolean): Refused[] {
   return [
     ...tabs.filter((tab) => tab.pinned).map(refused(Refusal.Pinned)),
-    ...tabs.filter(refusesActive).map(refused(Refusal.ClosesActive)),
+    ...tabs.filter((tab) => !force && tab.active).map(refused(Refusal.ClosesActive)),
   ];
 }
 

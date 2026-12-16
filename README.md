@@ -56,7 +56,8 @@ current order and group.
 ## Guarantees
 
 The commands fall into three kinds. Arranging and opening happen in the background; `close`
-takes tabs away but can be undone; `focus` alone changes what is on screen.
+takes tabs away but can be undone; `focus` is the only command that raises a window. `open
+--active` and `close --force` change what a window shows, and only when asked.
 
 - **Arranging never changes what is on screen.** `list`, `group`, `ungroup`, `move`,
   `edit-group`, `apply` and undo of an arrangement never change which tab is active, focus or
@@ -66,18 +67,26 @@ takes tabs away but can be undone; `focus` alone changes what is on screen.
   neither focused nor raised. It opens only http and https pages and the new-tab page, refusing
   browser pages, files, scripts and inline data, and it opens tabs only in a window that is
   already open. Undo closes the tabs it opened.
+
+  Placement: tabs go at the end of the window used last unless `--window`, `--index` or `--after`
+  says otherwise, and never among pinned tabs. `--group` joins the window's group with that
+  title, at its end, or creates the group where the tabs opened; `--color` colors only a group
+  `open` creates. `--active` takes one URL.
 - **`close` can be undone.** It refuses pinned tabs, tabs showing a page undo could not open
-  again, and the tab on screen in the window used last unless given `--force`. Before closing it
+  again, and the active tab of any window unless given `--force`. Before closing it
   records each tab's page, window, position, group and pinning; undo reopens each in the
   background where it was, in its group. `--dry-run` lists what would close.
-- **`focus` is the one command that changes what is on screen.** It makes a tab active and raises
-  its window, and is meant for a person who asked to be shown something. It cannot be undone.
+- **`focus` is the only command that raises a window.** It makes a tab active and raises its
+  window, and is meant for a person who asked to be shown something. It cannot be undone.
 - **Changes Chrome would carry out with a side effect are refused,** with a message and nothing
   changed: grouping or moving a pinned tab (Chrome would unpin it), moving a window's active tab
   to another window, and collapsing the group that holds a window's active tab (both would make
   Chrome activate another tab).
 - **Incognito windows are invisible.** The extension cannot run in incognito, and nothing reports
   or touches an incognito window.
+- **One undo history.** Arrangements, `open` and `close` enter a single history of the last 20
+  changes, shared by every caller, scheduled jobs included; `undo` reverts the newest entry,
+  whoever made it.
 - **Every change is checked.** Before a change, what undo needs is recorded. Afterwards the
   windows are read back and compared with the plan, including which tab each window shows and
   which window is focused, and any difference is reported. Tabs closed during a change are
@@ -103,9 +112,9 @@ takes tabs away but can be undone; `focus` alone changes what is on screen.
   changed pinning or closed since is skipped and reported; skipped tabs still open, and tabs
   opened since, go after the restored ones.
 - A reopened tab loads its page fresh: its back and forward history, form input and scroll
-  position are gone, and it gets a new id. Closing every tab of a window closes the window; undo
-  then reopens its tabs at the end of the window used last, recreating each group by title and
-  color, and says so.
+  position are gone, and it gets a new id. Closing every tab of a window (one of them is its
+  active tab, so this takes `--force`) closes the window; undo then reopens its tabs at the end
+  of the window used last, recreating each group by title and color, and says so.
 - Undo of `open` closes the opened tabs that still show the page they opened on; a tab that
   navigated since is left open and reported. It refuses while any of them is the active tab of
   its window, so no window's view changes.

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { ActiveTabs, closeRefusals, NEW_TAB_URL, openableUrl, Refusal } from "../../src/guards";
+import { closeRefusals, NEW_TAB_URL, openableUrl, Refusal } from "../../src/guards";
 import { attentionChanges, planClose, planOpen, planReopen } from "../../src/open-close";
 import { PlanError } from "../../src/plan";
 import { GroupColor } from "../../src/protocol";
@@ -33,29 +33,13 @@ describe("closeRefusals", () => {
   const plain = { id: 1, windowId: 10, pinned: false, active: false };
   const active = { ...plain, active: true };
   test.each([
-    ["a background tab", plain, 10, ActiveTabs.RefuseOnScreen, []],
-    ["a pinned tab", { ...plain, pinned: true }, 10, ActiveTabs.Allow, [Refusal.Pinned]],
-    ["the tab on screen", active, 10, ActiveTabs.RefuseOnScreen, [Refusal.ClosesActive]],
-    ["the tab on screen, forced", active, 10, ActiveTabs.Allow, []],
-    ["the active tab of another window", active, 20, ActiveTabs.RefuseOnScreen, []],
-    [
-      "another window's active tab, for undo",
-      active,
-      20,
-      ActiveTabs.RefuseAll,
-      [Refusal.ClosesActive],
-    ],
-    [
-      "an active tab, last window unknown",
-      active,
-      null,
-      ActiveTabs.RefuseOnScreen,
-      [Refusal.ClosesActive],
-    ],
-  ] as const)("%s", (_name, facts, lastFocused, activeTabs, expected) => {
-    expect(closeRefusals([facts], lastFocused, activeTabs).map((r) => r.refusal)).toEqual([
-      ...expected,
-    ]);
+    ["a background tab", plain, false, []],
+    ["a pinned tab", { ...plain, pinned: true }, true, [Refusal.Pinned]],
+    ["a window's active tab", active, false, [Refusal.ClosesActive]],
+    ["another window's active tab", { ...active, windowId: 20 }, false, [Refusal.ClosesActive]],
+    ["a window's active tab, forced", active, true, []],
+  ] as const)("%s", (_name, facts, force, expected) => {
+    expect(closeRefusals([facts], force).map((r) => r.refusal)).toEqual([...expected]);
   });
 });
 
@@ -92,7 +76,7 @@ test("planClose refuses a page undo could not open again", () => {
   const shown = snapshot(
     window(1, [tab(1, { url: "chrome://settings/" }), tab(2, { active: true })]),
   );
-  expect(planClose(shown, [1], ActiveTabs.RefuseOnScreen).refusals.map((r) => r.refusal)).toEqual([
+  expect(planClose(shown, [1], false).refusals.map((r) => r.refusal)).toEqual([
     Refusal.NotReopenable,
   ]);
 });
