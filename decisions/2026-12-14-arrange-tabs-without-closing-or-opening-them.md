@@ -2,7 +2,8 @@
 
 ## Status
 
-**Accepted**
+**Superseded** by `2026-12-16-open-close-and-focus-tabs.md`, which adds opening, closing and
+focusing tabs.
 
 ## Context
 

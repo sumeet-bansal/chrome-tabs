@@ -1,9 +1,9 @@
 # chrome-tabs
 
 A command that lets agents and scheduled jobs read and arrange the tabs of a running Chrome:
-list windows, tabs and groups, put tabs into titled and colored groups, move them, and lay out a
-whole window from a file. Changes happen live, in the background, while the browser is in use,
-and the last 20 can be undone.
+list windows, tabs and groups, put tabs into titled and colored groups, move them, lay out a
+whole window from a file, open and close tabs, and bring a tab to the front when asked. Changes
+happen live, in the background, while the browser is in use, and the last 20 can be undone.
 
 `chrome-tabs` is a placeholder name.
 
@@ -25,8 +25,17 @@ $ chrome-tabs apply morning.json --dry-run
 dry run, nothing changed. Planned result:
 ...
 
+$ chrome-tabs open https://essays.example.com/third --group Reading
+opened:
+  1754820940  https://essays.example.com/third  window 1754820911, position 3, group 1754820930
+
+$ chrome-tabs close 1754820913
+closed:
+  1754820913  A long essay  https://essays.example.com/long
+
 $ chrome-tabs undo
-applied
+reopened in the background (history and form input are not restored):
+  1754820941  https://essays.example.com/long  window 1754820911, position 1, group 1754820930  (was 1754820913)
 ```
 
 Every command takes `--json` for machine-readable output. A layout file names groups in order,
@@ -46,30 +55,43 @@ current order and group.
 
 ## Guarantees
 
-- **Nothing on screen changes but the arrangement.** No command changes which tab is active,
-  focuses or raises a window, or reloads, navigates, discards, closes or opens a tab or window.
-  The extension has no operation that does any of these: it can only read, group, ungroup, move,
-  and edit groups.
+The commands fall into three kinds. Arranging and opening happen in the background; `close`
+takes tabs away but can be undone; `focus` alone changes what is on screen.
+
+- **Arranging never changes what is on screen.** `list`, `group`, `ungroup`, `move`,
+  `edit-group`, `apply` and undo of an arrangement never change which tab is active, focus or
+  raise a window, or reload, navigate, discard, close or open a tab.
+- **`open` loads pages in the background.** A new tab never becomes the active tab and no window
+  is raised. With `--active` the new tab becomes its window's active tab, and the window is still
+  neither focused nor raised. It opens only http and https pages and the new-tab page, refusing
+  browser pages, files, scripts and inline data, and it opens tabs only in a window that is
+  already open. Undo closes the tabs it opened.
+- **`close` can be undone.** It refuses pinned tabs, tabs showing a page undo could not open
+  again, and the tab on screen in the window used last unless given `--force`. Before closing it
+  records each tab's page, window, position, group and pinning; undo reopens each in the
+  background where it was, in its group. `--dry-run` lists what would close.
+- **`focus` is the one command that changes what is on screen.** It makes a tab active and raises
+  its window, and is meant for a person who asked to be shown something. It cannot be undone.
 - **Changes Chrome would carry out with a side effect are refused,** with a message and nothing
   changed: grouping or moving a pinned tab (Chrome would unpin it), moving a window's active tab
   to another window, and collapsing the group that holds a window's active tab (both would make
   Chrome activate another tab).
 - **Incognito windows are invisible.** The extension cannot run in incognito, and nothing reports
   or touches an incognito window.
-- **Every change is checked.** Before a change, the affected windows' order and grouping are
-  recorded for undo. Afterwards they are read back and compared with the plan, and any difference
-  is reported. Tabs closed during a change are skipped and reported.
-- **It fails closed.** When Chrome is closed, the extension is not running, or Chrome does not
-  answer within 5 seconds, the command exits non-zero with a plain message. A failure before the
-  first step changes nothing; one partway through says that part of the change may have applied,
-  and undo reverts it.
+- **Every change is checked.** Before a change, what undo needs is recorded. Afterwards the
+  windows are read back and compared with the plan, including which tab each window shows and
+  which window is focused, and any difference is reported. Tabs closed during a change are
+  skipped and reported.
+- **It fails closed.** When Chrome is closed, the extension is not running, the extension or host
+  Chrome runs is from another build than the command, or Chrome does not answer within 5 seconds,
+  the command exits non-zero with a plain message. A failure before the first step changes
+  nothing; one partway through says that part of the change may have applied, and undo reverts it.
 - **One change at a time.** Concurrent commands queue for up to 10 seconds instead of
   interleaving.
 
 ## Limits
 
 - Chrome only, one profile at a time: the first profile with the extension serves the command.
-- Tabs are never closed or opened.
 - A layout arranges one window, and the tabs it names by id must already be in that window.
 - A change applies step by step, so a person rearranging tabs during it can leave a difference
   from the plan. The command reports it and exits with status 2, and undo still works. A tab moved
@@ -77,9 +99,15 @@ current order and group.
 - Chrome keeps the extension running while the command's host is connected. If Chrome stops the
   extension anyway (as its developer tools can), the next browser event (a tab opening, closing,
   switching or loading) restarts it. Until then commands fail closed.
-- Undo restores tabs that still show the page they showed. A tab that navigated, changed pinning
-  or closed since is skipped and reported; skipped tabs still open, and tabs opened since, go
-  after the restored ones.
+- Undo of an arrangement restores tabs that still show the page they showed. A tab that navigated,
+  changed pinning or closed since is skipped and reported; skipped tabs still open, and tabs
+  opened since, go after the restored ones.
+- A reopened tab loads its page fresh: its back and forward history, form input and scroll
+  position are gone, and it gets a new id. Closing every tab of a window closes the window; undo
+  then reopens its tabs at the end of the window used last, recreating each group by title and
+  color, and says so.
+- Undo of `open` closes the opened tabs that are still open, even ones navigated since, and
+  refuses as `close` does when one of them is now the tab on screen.
 
 ## How it works
 
@@ -88,7 +116,7 @@ flowchart LR
   A[agent or job] -->|runs| C[chrome-tabs]
   C <-->|Unix socket| H[native host]
   H <-->|native messaging| E[extension]
-  E <-->|chrome.tabs and chrome.tabGroups| B[Chrome]
+  E <-->|chrome.tabs, chrome.tabGroups, chrome.windows| B[Chrome]
 ```
 
 - **The command** holds the logic. It reads every normal window, plans the change as a desired
@@ -98,10 +126,11 @@ flowchart LR
   when Chrome closes. It relays the command's requests to the extension over a socket readable by
   the current user only.
 - **The extension** keeps its connection to the host open, which keeps it running, and exposes
-  only six operations: read, group, ungroup, move tabs, move a group, and edit a group. Each one
-  checks the refusals again against live state just before calling Chrome.
+  nine operations: read, group, ungroup, move tabs, move a group, edit a group, open a tab, close
+  tabs, and focus a tab. Each one checks the refusals again against live state just before
+  calling Chrome, and only focusing a tab raises a window.
 
 The design takes several ideas from [agent-tabs](https://github.com/fabiofeichtinger/agent-tabs)
 (MIT): keeping the extension alive through its open native port, reconnecting with backoff,
-waking on browser events, and a private socket directory. The reasons for building separately are
-in `decisions/`.
+waking on browser events, a private socket directory, and opening web pages only. The reasons
+for building separately are in `decisions/`.

@@ -1,8 +1,9 @@
 # chrome-tabs
 
-A command for reading and arranging the tabs of a running Chrome: a Manifest V3 extension, a
-native messaging host, and the command, which talks to the host over a Unix socket. Code, tests
-and docs follow the `side-project-guidelines` skill: load it before changing any of them.
+A command for reading, arranging, opening, closing and focusing the tabs of a running Chrome: a
+Manifest V3 extension, a native messaging host, and the command, which talks to the host over a
+Unix socket. Code, tests and docs follow the `side-project-guidelines` skill: load it before
+changing any of them.
 
 ## Commands
 
@@ -26,6 +27,9 @@ chrome-tabs ungroup <tabId...>
 chrome-tabs move <tabId...> (--index N | --after TAB | --to-group T) [--window W]
 chrome-tabs edit-group <groupId> [--title T] [--color C] [--collapsed | --expanded]
 chrome-tabs apply <layout.json> [--dry-run]
+chrome-tabs open <url...> [--window W] [--group T [--color C]] [--index N | --after TAB] [--active]
+chrome-tabs close <tabId...> [--dry-run] [--force]
+chrome-tabs focus <tabId>
 chrome-tabs undo
 ```
 
@@ -41,7 +45,24 @@ chrome-tabs undo
   `urls` are whole-URL patterns where `*` matches anything. Ids win over patterns, the first group
   to name a tab claims it, pinned tabs are never claimed, and a group with the same title already
   in the window is reused. With no `window`, it arranges the only window, or else the focused one.
+- `open` puts its tabs at the end of the window used last unless `--window`, `--index` or
+  `--after` says otherwise, and never among pinned tabs. `--group` joins the window's group with
+  that title, at its end, or creates it where the tabs opened. `--active` takes one URL. Only
+  http, https and `chrome://newtab/` open.
+- `close` refuses pinned tabs, tabs undo could not reopen (browser pages, files), and the tab on
+  screen in the window used last unless `--force`.
+- `undo` reverts the newest change of any kind: an arrangement, an `open` (closes its tabs), or a
+  `close` (reopens its tabs in the background). `focus` is never recorded.
 - Colors: grey, blue, red, yellow, green, pink, purple, cyan, orange.
+
+## When an agent may close or focus
+
+- `close` only tabs the person asked to close, or tabs the agent's own task opened. When the
+  person described the tabs instead of naming them, show the `--dry-run` list and get a yes
+  first. Use `--force` only when the person asked to close the tab they are looking at.
+- `focus` only when the person asked to be shown something, never from a scheduled job: it
+  interrupts whatever is on screen and cannot be undone.
+- `open` stays in the background. Add `--active` only when the person asked to see the page.
 
 ## How it fits together
 
@@ -52,8 +73,9 @@ chrome-tabs undo
 - The planners (`src/plan.ts`, `src/layout.ts`) turn a snapshot and a request into a
   `WindowTarget`, the desired order and grouping of a window. `src/converge.ts` carries targets
   out and verifies them, for every command and for undo.
-- `src/cli/change.ts` is the one sequence every change runs: plan, refuse or preview, record for
-  undo, converge, report.
+- `src/cli/change.ts` is the one sequence every arrangement runs: plan, refuse or preview, record
+  for undo, converge, report. `src/cli/open-close.ts` runs `open`, `close`, `focus` and their
+  undo the same way, with its pure planning in `src/open-close.ts`.
 - State lives in `~/Library/Application Support/chrome-tabs/` (0700): the socket, `undo.json`,
   `change.lock` (one change at a time), `host.lock` (one host, so one Chrome profile, at a time),
   and weekly JSONL logs in `logs/`.
@@ -62,9 +84,13 @@ chrome-tabs undo
 
 ## Rules
 
-- The extension never gets a primitive that activates, focuses, creates, reloads, navigates,
-  discards or closes anything. Its permissions stay `tabs`, `tabGroups` and `nativeMessaging`;
-  ask the operator before adding one.
+- Only three primitives go beyond order and grouping: `open-tab` (active only when asked),
+  `close-tabs`, and `focus-tab`, the one that raises a window. No primitive reloads, navigates or
+  discards a tab or creates a window; a new primitive that changes what is on screen is the
+  operator's decision. Permissions stay `tabs`, `tabGroups` and `nativeMessaging`; ask the
+  operator before adding one, since it changes what Chrome warns the extension can do.
+- The command refuses to run against an extension or host from another build, so a protocol
+  change needs only a version bump in `package.json`.
 - A new refusal goes in `src/guards.ts` and is checked by both the planner and the primitive.
 - The extension's id comes from the public key in `src/extension/public-key.ts`. Changing the key
   changes the id, and installed hosts stop accepting the extension until reinstalled.
