@@ -21,7 +21,11 @@ const Recorded = z.object({ command: z.string(), at: z.string() });
 
 const EntrySchema = z.discriminatedUnion("kind", [
   Recorded.extend({ kind: z.literal(EntryKind.Arrange), windows: z.array(WindowSchema) }),
-  Recorded.extend({ kind: z.literal(EntryKind.Open), tabIds: z.array(z.number().int()) }),
+  Recorded.extend({
+    kind: z.literal(EntryKind.Open),
+    /** The page each tab opened on: undo closes only tabs still showing it. */
+    tabs: z.array(z.object({ id: z.number().int(), url: z.string() })),
+  }),
   Recorded.extend({ kind: z.literal(EntryKind.Close), tabs: z.array(ClosedTabSchema) }),
 ]);
 export type UndoEntry = z.output<typeof EntrySchema>;
@@ -65,6 +69,36 @@ export class UndoHistory {
   /** Removes the newest entry. */
   drop(): void {
     this.write(this.entries().slice(0, -1));
+  }
+
+  /**
+   * Points every entry at a reopened tab's new id, so undoing an earlier change still finds
+   * the tab.
+   */
+  remapTabIds(ids: ReadonlyMap<number, number>): void {
+    const to = (id: number) => ids.get(id) ?? id;
+    this.write(
+      this.entries().map((entry): UndoEntry => {
+        switch (entry.kind) {
+          case EntryKind.Arrange:
+            return {
+              ...entry,
+              windows: entry.windows.map((window) => ({
+                ...window,
+                tabs: window.tabs.map((tab) => ({
+                  ...tab,
+                  id: to(tab.id),
+                  openerTabId: tab.openerTabId === undefined ? undefined : to(tab.openerTabId),
+                })),
+              })),
+            };
+          case EntryKind.Open:
+            return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, id: to(tab.id) })) };
+          case EntryKind.Close:
+            return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, id: to(tab.id) })) };
+        }
+      }),
+    );
   }
 
   /** Replaces the newest entry, as a change or an undo learns what it did. */

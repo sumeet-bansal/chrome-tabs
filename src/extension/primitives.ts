@@ -223,35 +223,38 @@ export async function openTab(params: Params<Method.OpenTab>): Promise<Result<Me
 
 /**
  * Closes tabs, returning each as it was just before, with its group, so undo can reopen it.
- * Closing a window's every tab closes the window.
+ * Closing a window's every tab closes the window. The refusals are checked against one read
+ * taken right before closing, with no other wait between them.
  */
 export async function closeTabs(
   params: Params<Method.CloseTabs>,
 ): Promise<Result<Method.CloseTabs>> {
-  const { tabs, skipped } = await liveTabs(params.tabIds);
+  const [{ tabs, skipped }, lastFocused, groups] = await Promise.all([
+    liveTabs(params.tabIds),
+    lastFocusedWindowId(),
+    chrome.tabGroups.query({}),
+  ]);
   refuse([
-    ...closeRefusals(tabs, await lastFocusedWindowId(), params.force),
+    ...closeRefusals(tabs, lastFocused, params.activeTabs),
     ...(params.reopenable ? reopenRefusals(tabs) : []),
   ]);
   const ids = nonEmpty(tabs.map((tab) => tab.id));
   if (!ids) return { closed: [], skipped, applied: false };
-  const closed = await Promise.all(
-    tabs.map(async (tab) => {
-      const found = tab.groupId === NO_GROUP ? undefined : await liveGroup(tab.groupId);
-      const live = found ? toGroup(found) : undefined;
-      return {
-        id: tab.id,
-        url: tab.url,
-        title: tab.title,
-        windowId: tab.windowId,
-        index: tab.index,
-        pinned: tab.pinned,
-        group: live
-          ? { id: live.id, title: live.title, color: live.color, collapsed: live.collapsed }
-          : null,
-      };
-    }),
-  );
+  const closed = tabs.map((tab) => {
+    const found = groups.find((candidate) => candidate.id === tab.groupId);
+    const live = found ? toGroup(found) : undefined;
+    return {
+      id: tab.id,
+      url: tab.url,
+      title: tab.title,
+      windowId: tab.windowId,
+      index: tab.index,
+      pinned: tab.pinned,
+      group: live
+        ? { id: live.id, title: live.title, color: live.color, collapsed: live.collapsed }
+        : null,
+    };
+  });
   await chrome.tabs.remove(ids);
   return { closed, skipped, applied: true };
 }

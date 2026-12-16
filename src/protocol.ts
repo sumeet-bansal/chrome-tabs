@@ -6,6 +6,8 @@
  */
 import * as z from "zod";
 
+import { ActiveTabs } from "./guards";
+
 export enum Method {
   Snapshot = "snapshot",
   Group = "group",
@@ -157,11 +159,12 @@ export const methods = {
     result: z.object({ tab: TabSchema }),
   },
   [Method.CloseTabs]: {
-    /**
-     * `force` allows closing the active tab of the window the person used last; `reopenable`
-     * refuses tabs whose page undo could not open again.
-     */
-    params: z.object({ tabIds: TabIds, force: z.boolean(), reopenable: z.boolean() }),
+    /** `reopenable` refuses tabs whose page undo could not open again. */
+    params: z.object({
+      tabIds: TabIds,
+      activeTabs: z.enum(ActiveTabs),
+      reopenable: z.boolean(),
+    }),
     result: AppliedSkipping.extend({ closed: z.array(ClosedTabSchema) }),
   },
   [Method.FocusTab]: {

@@ -1,5 +1,9 @@
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 
+import { join } from "node:path";
+
+import { HostClient, RemoteError } from "../../src/client";
+import { ActiveTabs } from "../../src/guards";
 import type { Snapshot } from "../../src/protocol";
 import { arrangement, attention, Browser, Site, tabIdOf } from "./harness";
 import { removeTempDirs } from "../temp-dirs";
@@ -149,12 +153,11 @@ test("close refuses pinned tabs and the tab on screen, and --force closes the ta
   expect(before.windows[0]?.tabs.find((t) => t.active)?.id).toBe(shop4 ?? -1);
   for (const [tabId, reason] of [
     [docs1, "is pinned"],
-    [shop4, "add --force"],
+    [shop4, "is the active tab of its window"],
   ] as const) {
     const refused = await browser.cli(["close", String(tabId)]);
     expect(refused.code).toBe(1);
-    expect(refused.stdout).toContain(`tab ${tabId} ${reason === "is pinned" ? "is pinned" : ""}`);
-    expect(refused.stdout).toContain(reason);
+    expect(refused.stdout).toContain(`tab ${tabId} ${reason}`);
     expect(arrangement(await browser.snapshot())).toEqual(arrangement(before));
   }
   expect((await browser.cli(["undo"])).stderr).toContain("nothing to undo");
@@ -269,4 +272,85 @@ test("open and close never see an off-the-record window", async () => {
   expect(listed.stdout).not.toContain("/private/");
   expect(JSON.parse(listed.stdout).windows).toHaveLength(1);
   expect(targetId).toBeDefined();
+});
+
+test("the extension refuses a disallowed URL and an active tab even when the command is bypassed", async () => {
+  const client = await HostClient.connect(join(browser.home, "host.sock"), 5000);
+  try {
+    const before = await browser.snapshot();
+    const windowId = before.windows[0]?.id ?? -1;
+    for (const url of ["chrome://settings/", "file:///etc/hosts", "javascript:alert(1)"]) {
+      const error = await client.openTab({ windowId, url, active: false, pinned: false }).then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(RemoteError);
+      expect(String(error)).toContain("refusing to open");
+    }
+    const [shop4] = await ids(3);
+    const refused = await client
+      .closeTabs({ tabIds: [shop4 ?? -1], activeTabs: ActiveTabs.RefuseOnScreen, reopenable: true })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+    expect(String(refused)).toContain("is the active tab of its window");
+    expect(arrangement(await browser.snapshot())).toEqual(arrangement(before));
+  } finally {
+    client.close();
+  }
+});
+
+test("undo of open passes over a tab that navigated, and refuses another window's active tab", async () => {
+  const away = await secondWindow();
+  const first = await browser.cli(["open", site.url("added", 1), "--json"]);
+  const [navigating] = JSON.parse(first.stdout).tabs;
+  await browser.worker.evaluate(([tabId, url]) => chrome.tabs.update(tabId, { url }), [
+    Number(navigating.id),
+    site.url("elsewhere", 1),
+  ] as [number, string]);
+  const deadline = Date.now() + 5000;
+  while (
+    !(await browser.snapshot()).windows.some((w) =>
+      w.tabs.some((t) => t.url.includes("/elsewhere/")),
+    )
+  ) {
+    if (Date.now() > deadline) throw new Error("the tab never navigated");
+    await Bun.sleep(50);
+  }
+  const passed = await browser.cli(["undo", "--json"]);
+  expect(passed.code).toBe(0);
+  expect(JSON.parse(passed.stdout).skipped).toEqual([
+    { tabId: navigating.id, reason: "navigated" },
+  ]);
+  expect(tabIdOf(await browser.snapshot(), site.url("elsewhere", 1))).toBe(navigating.id);
+
+  const shown = await browser.cli([
+    "open",
+    site.url("added", 2),
+    "--window",
+    String(away),
+    "--active",
+    "--json",
+  ]);
+  const [activeTab] = JSON.parse(shown.stdout).tabs;
+  const before = await browser.snapshot();
+  const refused = await browser.cli(["undo"]);
+  expect(refused.code).toBe(1);
+  expect(refused.stdout).toContain(`tab ${activeTab.id} is the active tab of its window`);
+  expect(arrangement(await browser.snapshot())).toEqual(arrangement(before));
+});
+
+test("undo after reopening a closed tab still reaches the change before the close", async () => {
+  const before = await browser.snapshot();
+  const opened = await browser.cli(["open", site.url("added", 1), "--json"]);
+  const [tab] = JSON.parse(opened.stdout).tabs;
+  expect((await browser.cli(["close", String(tab.id)])).code).toBe(0);
+  expect((await browser.cli(["undo"])).code).toBe(0);
+  const reopenedId = tabIdOf(await browser.snapshot(), site.url("added", 1));
+  expect(reopenedId).not.toBe(tab.id);
+  const undone = await browser.cli(["undo", "--json"]);
+  expect(undone.stderr).toBe("");
+  expect(JSON.parse(undone.stdout).tabs.map((t: { id: number }) => t.id)).toEqual([reopenedId]);
+  expect(arrangement(await browser.snapshot())).toEqual(arrangement(before));
 });

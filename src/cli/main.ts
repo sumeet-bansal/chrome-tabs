@@ -339,11 +339,13 @@ function changeRun(command: Exclude<Command, Command.Status | Command.List>, arg
  */
 async function checkVersions(client: HostClient): Promise<HostStatus> {
   const status = await client.status();
+  // The host knows the extension's version once the extension has said hello.
+  if (status.extensionVersion === null) {
+    throw new NotConnectedError("Chrome is not connected: the extension has not connected yet");
+  }
   const stale = [
     status.hostVersion !== VERSION && `host ${status.hostVersion}`,
-    status.extensionVersion !== null &&
-      status.extensionVersion !== VERSION &&
-      `extension ${status.extensionVersion}`,
+    status.extensionVersion !== VERSION && `extension ${status.extensionVersion}`,
   ].filter(Boolean);
   if (stale.length > 0) {
     throw new VersionError(

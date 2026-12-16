@@ -53,26 +53,31 @@ test("--dry-run outside apply and close, and --force outside close, are refused 
 });
 
 test("an extension or host from another build fails closed and says to reload", async () => {
-  const home = tempDir("ct-home-");
-  const server = Bun.listen({
-    unix: join(home, "host.sock"),
-    socket: {
-      data(socket, chunk) {
-        const { id } = JSON.parse(new TextDecoder().decode(chunk).split("\n")[0] ?? "{}");
-        const status = { hostVersion: VERSION, extensionVersion: "0.0.1", connectedAt: null };
-        socket.write(`${JSON.stringify({ id, result: status })}\n`);
+  for (const [hostVersion, extensionVersion, named] of [
+    [VERSION, "0.0.1", "extension 0.0.1"],
+    ["0.0.2", VERSION, "host 0.0.2"],
+    [VERSION, null, "has not connected yet"],
+  ] as const) {
+    const home = tempDir("ct-home-");
+    const server = Bun.listen({
+      unix: join(home, "host.sock"),
+      socket: {
+        data(socket, chunk) {
+          const { id } = JSON.parse(new TextDecoder().decode(chunk).split("\n")[0] ?? "{}");
+          const status = { hostVersion, extensionVersion, connectedAt: null };
+          socket.write(`${JSON.stringify({ id, result: status })}\n`);
+        },
       },
-    },
-  });
-  try {
-    for (const args of [["status"], ["list"], ["open", "https://example.test/"]]) {
-      const result = await runCli(home, args);
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain("extension 0.0.1");
-      expect(result.stderr).toContain("reload the extension");
+    });
+    try {
+      for (const args of [["status"], ["list"], ["open", "https://example.test/"]]) {
+        const result = await runCli(home, args);
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain(named);
+      }
+    } finally {
+      server.stop(true);
     }
-  } finally {
-    server.stop(true);
   }
 });
 

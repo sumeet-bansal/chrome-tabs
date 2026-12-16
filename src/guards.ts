@@ -63,7 +63,7 @@ export function describeRefusal({ refusal, tabId }: Refused): string {
     case Refusal.CollapsesActive:
       return `tab ${tabId} is the active tab of its window; collapsing its group would change the active tab`;
     case Refusal.ClosesActive:
-      return `tab ${tabId} is the tab on screen in the window used last; add --force to close it`;
+      return `tab ${tabId} is the active tab of its window; closing it would change what that window shows (close --force closes it anyway)`;
     case Refusal.NotReopenable:
       return `tab ${tabId} shows a page undo could not open again; close it by hand`;
   }
@@ -98,6 +98,16 @@ export function collapseRefusals(members: readonly TabFacts[]): Refused[] {
   return members.filter((tab) => tab.active).map(refused(Refusal.CollapsesActive));
 }
 
+/** Which active tabs a close refuses. */
+export enum ActiveTabs {
+  /** The tab on screen: the active tab of the window used last (`close`). */
+  RefuseOnScreen = "refuse-on-screen",
+  /** Every window's active tab, so no window's view changes (undo of `open`). */
+  RefuseAll = "refuse-all",
+  /** None (`close --force`). */
+  Allow = "allow",
+}
+
 /**
  * Closing these tabs. `lastFocusedWindowId` is null when Chrome cannot tell which window the
  * person used last; every window's active tab then counts as the one on screen.
@@ -105,13 +115,21 @@ export function collapseRefusals(members: readonly TabFacts[]): Refused[] {
 export function closeRefusals(
   tabs: readonly TabFacts[],
   lastFocusedWindowId: number | null,
-  force: boolean,
+  activeTabs: ActiveTabs,
 ): Refused[] {
-  const onScreen = (tab: TabFacts) =>
-    tab.active && (lastFocusedWindowId === null || tab.windowId === lastFocusedWindowId);
+  const refusesActive = (tab: TabFacts): boolean => {
+    switch (activeTabs) {
+      case ActiveTabs.Allow:
+        return false;
+      case ActiveTabs.RefuseAll:
+        return tab.active;
+      case ActiveTabs.RefuseOnScreen:
+        return tab.active && (lastFocusedWindowId === null || tab.windowId === lastFocusedWindowId);
+    }
+  };
   return [
     ...tabs.filter((tab) => tab.pinned).map(refused(Refusal.Pinned)),
-    ...tabs.filter((tab) => !force && onScreen(tab)).map(refused(Refusal.ClosesActive)),
+    ...tabs.filter(refusesActive).map(refused(Refusal.ClosesActive)),
   ];
 }
 
