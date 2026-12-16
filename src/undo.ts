@@ -1,23 +1,41 @@
 /**
- * The undo history: the last UNDO_DEPTH changes, newest last, each with the affected windows
- * as they were before it. Kept in the state directory so any process can undo another's change.
+ * The undo history: the last UNDO_DEPTH changes, newest last. An arrangement records the
+ * affected windows as they were before it, `open` the tabs it opened, and `close` the tabs it
+ * closed. Kept in the state directory so any process can undo another's change.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 import * as z from "zod";
 
-import { WindowSchema } from "./protocol";
+import { ClosedTabSchema, WindowSchema } from "./protocol";
 
 export const UNDO_DEPTH = 20;
 
-const EntrySchema = z.object({
-  command: z.string(),
-  at: z.string(),
-  windows: z.array(WindowSchema),
-});
+export enum EntryKind {
+  Arrange = "arrange",
+  Open = "open",
+  Close = "close",
+}
+
+const Recorded = z.object({ command: z.string(), at: z.string() });
+
+const EntrySchema = z.discriminatedUnion("kind", [
+  Recorded.extend({ kind: z.literal(EntryKind.Arrange), windows: z.array(WindowSchema) }),
+  Recorded.extend({ kind: z.literal(EntryKind.Open), tabIds: z.array(z.number().int()) }),
+  Recorded.extend({ kind: z.literal(EntryKind.Close), tabs: z.array(ClosedTabSchema) }),
+]);
 export type UndoEntry = z.output<typeof EntrySchema>;
 
-const HistorySchema = z.object({ entries: z.array(EntrySchema) });
+/** Entries written before entries had a kind are arrangements. */
+const StoredEntrySchema = z.preprocess(
+  (entry) =>
+    entry !== null && typeof entry === "object" && !("kind" in entry)
+      ? { ...entry, kind: EntryKind.Arrange }
+      : entry,
+  EntrySchema,
+);
+
+const HistorySchema = z.object({ entries: z.array(StoredEntrySchema) });
 
 export class UndoHistory {
   constructor(private readonly file: string) {}
@@ -47,6 +65,11 @@ export class UndoHistory {
   /** Removes the newest entry. */
   drop(): void {
     this.write(this.entries().slice(0, -1));
+  }
+
+  /** Replaces the newest entry, as a change or an undo learns what it did. */
+  replaceLatest(entry: UndoEntry): void {
+    this.write([...this.entries().slice(0, -1), entry]);
   }
 
   private write(entries: readonly UndoEntry[]): void {

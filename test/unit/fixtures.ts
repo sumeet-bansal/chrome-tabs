@@ -39,5 +39,9 @@ export function window(id: number, tabs: Tab[], groups: Group[] = [], focused = 
 }
 
 export function snapshot(...windows: Window[]): Snapshot {
-  return { extensionVersion: "0.0.0", windows };
+  return {
+    extensionVersion: "0.0.0",
+    windows,
+    lastFocusedWindowId: windows.find((w) => w.focused)?.id ?? null,
+  };
 }

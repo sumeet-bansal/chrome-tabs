@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { extensionId } from "../../src/install";
@@ -12,7 +13,7 @@ import {
   type Slot,
   type WindowTarget,
 } from "../../src/target";
-import { UNDO_DEPTH, UndoHistory } from "../../src/undo";
+import { EntryKind, UNDO_DEPTH, UndoHistory } from "../../src/undo";
 import { group, snapshot, tab, window } from "./fixtures";
 import { removeTempDirs, tempDir } from "../temp-dirs";
 
@@ -128,18 +129,29 @@ test("the undo history keeps the newest entries up to its depth", () => {
   const history = new UndoHistory(join(tempDir("ct-undo-"), "undo.json"));
   expect(history.latest()).toBeUndefined();
   for (let i = 0; i < UNDO_DEPTH + 5; i++) {
-    history.push({ command: `c${i}`, at: "t", windows: [] });
+    history.push({ kind: EntryKind.Arrange, command: `c${i}`, at: "t", windows: [] });
     history.trim();
   }
   expect(history.entries()).toHaveLength(UNDO_DEPTH);
   // A change that changed nothing is dropped without costing the oldest entry.
-  history.push({ command: "no-op", at: "t", windows: [] });
+  history.push({ kind: EntryKind.Arrange, command: "no-op", at: "t", windows: [] });
   history.drop();
   expect(history.entries()).toHaveLength(UNDO_DEPTH);
   expect(history.entries()[0]?.command).toBe("c5");
   expect(history.latest()?.command).toBe(`c${UNDO_DEPTH + 4}`);
   history.drop();
   expect(history.latest()?.command).toBe(`c${UNDO_DEPTH + 3}`);
+});
+
+test("entries written before entries had a kind read as arrangements", () => {
+  const file = join(tempDir("ct-undo-"), "undo.json");
+  writeFileSync(file, JSON.stringify({ entries: [{ command: "old", at: "t", windows: [] }] }));
+  expect(new UndoHistory(file).latest()).toEqual({
+    kind: EntryKind.Arrange,
+    command: "old",
+    at: "t",
+    windows: [],
+  });
 });
 
 test("the extension id is 32 letters from a to p, stable for a key", () => {

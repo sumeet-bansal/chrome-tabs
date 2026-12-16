@@ -63,7 +63,7 @@ export type Destination =
 export type GroupChanges = { title?: string; color?: GroupColor; collapsed?: boolean };
 
 /** The open tabs among `tabIds`, in window and tab order, and the closed ones. */
-function resolveTabs(
+export function resolveTabs(
   snapshot: Snapshot,
   tabIds: readonly number[],
 ): { found: Tab[]; skipped: Skip[] } {
@@ -87,7 +87,7 @@ function onlyWindow(snapshot: Snapshot, tabs: readonly Tab[]): Window {
   return windowOrThrow(snapshot, windowIds[0] ?? -1);
 }
 
-function windowOrThrow(snapshot: Snapshot, windowId: number): Window {
+export function windowOrThrow(snapshot: Snapshot, windowId: number): Window {
   const window = findWindow(snapshot, windowId);
   if (!window) throw new PlanError(`no open window ${windowId}`);
   return window;

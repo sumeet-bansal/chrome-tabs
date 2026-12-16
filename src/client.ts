@@ -25,6 +25,8 @@ export class NotConnectedError extends Error {}
 export class TimeoutError extends Error {}
 /** The extension refused or failed a request; the message says why. */
 export class RemoteError extends Error {}
+/** Chrome runs an extension or host from another build than the command. */
+export class VersionError extends Error {}
 
 /** The extension's primitives. */
 export interface TabsApi {
@@ -34,6 +36,9 @@ export interface TabsApi {
   moveTabs(params: Params<Method.MoveTabs>): Promise<Result<Method.MoveTabs>>;
   moveGroup(params: Params<Method.MoveGroup>): Promise<Result<Method.MoveGroup>>;
   updateGroup(params: Params<Method.UpdateGroup>): Promise<Result<Method.UpdateGroup>>;
+  openTab(params: Params<Method.OpenTab>): Promise<Result<Method.OpenTab>>;
+  closeTabs(params: Params<Method.CloseTabs>): Promise<Result<Method.CloseTabs>>;
+  focusTab(params: Params<Method.FocusTab>): Promise<Result<Method.FocusTab>>;
 }
 
 type Pending = { resolve: (reply: Reply) => void; reject: (error: Error) => void };
@@ -116,6 +121,18 @@ export class HostClient implements TabsApi {
 
   updateGroup(params: Params<Method.UpdateGroup>): Promise<Result<Method.UpdateGroup>> {
     return this.request(Method.UpdateGroup, params, methods[Method.UpdateGroup].result);
+  }
+
+  openTab(params: Params<Method.OpenTab>): Promise<Result<Method.OpenTab>> {
+    return this.request(Method.OpenTab, params, methods[Method.OpenTab].result);
+  }
+
+  closeTabs(params: Params<Method.CloseTabs>): Promise<Result<Method.CloseTabs>> {
+    return this.request(Method.CloseTabs, params, methods[Method.CloseTabs].result);
+  }
+
+  focusTab(params: Params<Method.FocusTab>): Promise<Result<Method.FocusTab>> {
+    return this.request(Method.FocusTab, params, methods[Method.FocusTab].result);
   }
 
   private async request<S extends z.ZodType>(

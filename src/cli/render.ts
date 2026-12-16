@@ -6,6 +6,7 @@ import type { HostStatus, Snapshot, Tab, Window } from "../protocol";
 import { NO_GROUP } from "../protocol";
 import { currentTarget, tabsById, type WindowTarget } from "../target";
 import { OutcomeKind, type Outcome } from "./change";
+import { TabsOutcomeKind, type OpenedTab, type TabsOutcome } from "./open-close";
 
 const flags = (tab: Tab): string =>
   [
@@ -82,8 +83,45 @@ function renderTarget(target: WindowTarget, snapshot: Snapshot): string[] {
   return lines;
 }
 
-export function renderOutcome(outcome: Outcome): string {
+const openedLine = (tab: OpenedTab): string =>
+  `  ${tab.id}  ${tab.url}  window ${tab.windowId}, position ${tab.index}${tab.groupId === NO_GROUP ? "" : `, group ${tab.groupId}`}`;
+
+const mismatchLines = (mismatches: readonly string[]): string[] =>
+  mismatches.map((mismatch) => `MISMATCH: ${mismatch}`);
+
+export function renderOutcome(outcome: Outcome | TabsOutcome): string {
   switch (outcome.kind) {
+    case TabsOutcomeKind.Opened:
+      return [
+        "opened:",
+        ...outcome.tabs.map(openedLine),
+        ...mismatchLines(outcome.mismatches),
+      ].join("\n");
+    case TabsOutcomeKind.ClosePlanned:
+      return [
+        "dry run, nothing closed. Would close:",
+        ...outcome.tabs.map((tab) => tabLine(tab, "  ")),
+        ...outcome.skipped.map((skip) => `skipped tab ${skip.tabId}: ${skip.reason}`),
+      ].join("\n");
+    case TabsOutcomeKind.Closed:
+      return [
+        outcome.tabs.length > 0 ? "closed:" : "nothing to close",
+        ...outcome.tabs.map((tab) => `  ${tab.id}  ${tab.title || "(untitled)"}  ${tab.url}`),
+        ...outcome.skipped.map((skip) => `skipped tab ${skip.tabId}: ${skip.reason}`),
+        ...mismatchLines(outcome.mismatches),
+      ].join("\n");
+    case TabsOutcomeKind.Reopened:
+      return [
+        "reopened in the background (history and form input are not restored):",
+        ...outcome.tabs.map((tab) => `${openedLine(tab)}  (was ${tab.was})`),
+        ...outcome.notes,
+        ...mismatchLines(outcome.mismatches),
+      ].join("\n");
+    case TabsOutcomeKind.Focused:
+      return [
+        `focused tab ${outcome.tabId} in window ${outcome.windowId}`,
+        ...mismatchLines(outcome.mismatches),
+      ].join("\n");
     case OutcomeKind.Refused:
       return [
         "refused, nothing changed:",
@@ -101,7 +139,7 @@ export function renderOutcome(outcome: Outcome): string {
         outcome.changed ? "applied" : "already in place, nothing changed",
         ...outcome.skipped.map((skip) => `skipped tab ${skip.tabId}: ${skip.reason}`),
         ...outcome.emptyGroups.map((title) => `no tab matched group "${title}"`),
-        ...outcome.mismatches.map((mismatch) => `MISMATCH: ${mismatch}`),
+        ...mismatchLines(outcome.mismatches),
       ].join("\n");
   }
 }

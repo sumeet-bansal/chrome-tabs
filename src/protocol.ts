@@ -1,7 +1,8 @@
 /**
- * The messages between the command, the host and the extension. The extension exposes only
- * these primitives: none of them activates, focuses, creates, reloads, navigates or closes
- * anything, so no request a client sends can do those things.
+ * The messages between the command, the host and the extension. Only three primitives change
+ * more than order and grouping: `open-tab` creates a tab (active only when asked), `close-tabs`
+ * closes tabs, and `focus-tab` activates a tab and raises its window. None reloads, navigates
+ * or discards anything, and none creates or focuses a window except `focus-tab`.
  */
 import * as z from "zod";
 
@@ -12,6 +13,9 @@ export enum Method {
   MoveTabs = "move-tabs",
   MoveGroup = "move-group",
   UpdateGroup = "update-group",
+  OpenTab = "open-tab",
+  CloseTabs = "close-tabs",
+  FocusTab = "focus-tab",
 }
 
 /** Answered by the host itself, without the extension. */
@@ -75,6 +79,11 @@ export const SnapshotSchema = z.object({
   extensionVersion: z.string(),
   /** Normal, non-incognito windows only. */
   windows: z.array(WindowSchema),
+  /**
+   * The normal window the person used last, which stays known while another app is in front.
+   * Null when Chrome cannot tell.
+   */
+  lastFocusedWindowId: Id.nullable(),
 });
 export type Snapshot = z.output<typeof SnapshotSchema>;
 
@@ -84,6 +93,18 @@ export type Snapshot = z.output<typeof SnapshotSchema>;
  */
 const Applied = z.object({ applied: z.boolean() });
 const AppliedSkipping = Applied.extend({ skipped: z.array(Id) });
+
+/** A closed tab as it was just before it closed: enough to reopen it where it was. */
+export const ClosedTabSchema = z.object({
+  id: Id,
+  url: z.string(),
+  title: z.string(),
+  windowId: Id,
+  index: z.number().int().nonnegative(),
+  pinned: z.boolean(),
+  group: GroupSchema.omit({ windowId: true }).nullable(),
+});
+export type ClosedTab = z.output<typeof ClosedTabSchema>;
 
 export const methods = {
   [Method.Snapshot]: { params: z.object({}), result: SnapshotSchema },
@@ -122,6 +143,30 @@ export const methods = {
       collapsed: z.boolean().optional(),
     }),
     result: Applied,
+  },
+  [Method.OpenTab]: {
+    params: z.object({
+      windowId: Id,
+      url: z.string(),
+      /** Absent: after the window's last tab. */
+      index: z.number().int().nonnegative().optional(),
+      /** Makes the tab its window's active tab. The window is never raised or focused. */
+      active: z.boolean(),
+      pinned: z.boolean(),
+    }),
+    result: z.object({ tab: TabSchema }),
+  },
+  [Method.CloseTabs]: {
+    /**
+     * `force` allows closing the active tab of the window the person used last; `reopenable`
+     * refuses tabs whose page undo could not open again.
+     */
+    params: z.object({ tabIds: TabIds, force: z.boolean(), reopenable: z.boolean() }),
+    result: AppliedSkipping.extend({ closed: z.array(ClosedTabSchema) }),
+  },
+  [Method.FocusTab]: {
+    params: z.object({ tabId: Id }),
+    result: z.object({ windowId: Id }),
   },
 } as const satisfies Record<Method, { params: z.ZodType; result: z.ZodType }>;
 

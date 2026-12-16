@@ -13,6 +13,10 @@ export enum Refusal {
   OtherWindow = "other-window",
   /** Chrome activates another tab when the active tab's group collapses. */
   CollapsesActive = "collapses-active",
+  /** Closing the tab the person is looking at changes what they see; `--force` allows it. */
+  ClosesActive = "closes-active",
+  /** Undo could not open its URL again, so closing it could not be undone. */
+  NotReopenable = "not-reopenable",
 }
 
 export type Refused = { refusal: Refusal; tabId: number };
@@ -24,16 +28,44 @@ export type TabFacts = {
   active: boolean;
 };
 
+/** The new-tab page, the one browser page `open` accepts. */
+export const NEW_TAB_URL = "chrome://newtab/";
+
+/**
+ * The URL `open` would load, normalized, or a reason it refuses. Only web pages and the new-tab
+ * page: browser pages, files, scripts and inline data are refused.
+ */
+export function openableUrl(url: string): { url: string } | { refused: string } {
+  // Not URL.parse: the extension runs in Chrome from version 105, which lacks it.
+  const parsed = (() => {
+    try {
+      return new URL(url);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!parsed) return { refused: `"${url}" is not a URL` };
+  if (parsed.protocol === "http:" || parsed.protocol === "https:") return { url: parsed.href };
+  if (parsed.href === NEW_TAB_URL || parsed.href === "chrome://newtab") return { url: NEW_TAB_URL };
+  return {
+    refused: `refusing to open a ${parsed.protocol} URL; only http, https and ${NEW_TAB_URL} open`,
+  };
+}
+
 export function describeRefusal({ refusal, tabId }: Refused): string {
   switch (refusal) {
     case Refusal.Pinned:
-      return `tab ${tabId} is pinned; pinned tabs are never grouped or moved`;
+      return `tab ${tabId} is pinned; pinned tabs are never grouped, moved or closed`;
     case Refusal.ActiveToOtherWindow:
       return `tab ${tabId} is the active tab of its window; moving it to another window would change that window's active tab`;
     case Refusal.OtherWindow:
       return `tab ${tabId} is in a different window from the group; move it to that window first`;
     case Refusal.CollapsesActive:
       return `tab ${tabId} is the active tab of its window; collapsing its group would change the active tab`;
+    case Refusal.ClosesActive:
+      return `tab ${tabId} is the tab on screen in the window used last; add --force to close it`;
+    case Refusal.NotReopenable:
+      return `tab ${tabId} shows a page undo could not open again; close it by hand`;
   }
 }
 
@@ -64,4 +96,28 @@ export function moveRefusals(tabs: readonly TabFacts[], windowId: number): Refus
 /** Collapsing a group with these members. */
 export function collapseRefusals(members: readonly TabFacts[]): Refused[] {
   return members.filter((tab) => tab.active).map(refused(Refusal.CollapsesActive));
+}
+
+/**
+ * Closing these tabs. `lastFocusedWindowId` is null when Chrome cannot tell which window the
+ * person used last; every window's active tab then counts as the one on screen.
+ */
+export function closeRefusals(
+  tabs: readonly TabFacts[],
+  lastFocusedWindowId: number | null,
+  force: boolean,
+): Refused[] {
+  const onScreen = (tab: TabFacts) =>
+    tab.active && (lastFocusedWindowId === null || tab.windowId === lastFocusedWindowId);
+  return [
+    ...tabs.filter((tab) => tab.pinned).map(refused(Refusal.Pinned)),
+    ...tabs.filter((tab) => !force && onScreen(tab)).map(refused(Refusal.ClosesActive)),
+  ];
+}
+
+/** Closing these tabs where undo must be able to open each again. */
+export function reopenRefusals(tabs: readonly { id: number; url: string }[]): Refused[] {
+  return tabs
+    .filter((tab) => "refused" in openableUrl(tab.url))
+    .map((tab) => ({ refusal: Refusal.NotReopenable, tabId: tab.id }));
 }

@@ -80,6 +80,9 @@ function handle(client: Client, request: ClientRequest): void {
     case Method.MoveTabs:
     case Method.MoveGroup:
     case Method.UpdateGroup:
+    case Method.OpenTab:
+    case Method.CloseTabs:
+    case Method.FocusTab:
       relay(client, request, request.method);
   }
 }

@@ -8,10 +8,10 @@ import type { TabsApi } from "../client";
 import { describeError } from "../describe-error";
 import { converge, type Pace } from "../converge";
 import type { Refused } from "../guards";
-import { PlanError, planUndo, SkipReason, type Plan, type Skip } from "../plan";
+import { planUndo, SkipReason, type Plan, type Skip } from "../plan";
 import type { Snapshot } from "../protocol";
 import { findWindow, tabsById } from "../target";
-import type { UndoHistory } from "../undo";
+import { EntryKind, type UndoEntry, type UndoHistory } from "../undo";
 
 /** A change failed after it may have changed some tabs. */
 export class PartialChangeError extends Error {}
@@ -43,10 +43,10 @@ export type Outcome =
       groupIds: Record<string, number>;
     };
 
-/** What to change: a planned change, its preview, or the newest change reverted. */
+/** What to change: a planned change, its preview, or a recorded arrangement reverted. */
 export type ChangeRequest =
   | { mode: ChangeMode.Apply | ChangeMode.DryRun; planner: (snapshot: Snapshot) => Plan }
-  | { mode: ChangeMode.Undo };
+  | { mode: ChangeMode.Undo; entry: Extract<UndoEntry, { kind: EntryKind.Arrange }> };
 
 export type ChangeDeps = { api: TabsApi; history: UndoHistory; pace: Pace; now: () => Date };
 
@@ -57,7 +57,7 @@ export async function runChange(
 ): Promise<Outcome> {
   const { mode } = request;
   const snapshot = await deps.api.snapshot();
-  const plan = planFor(deps, request, snapshot);
+  const plan = planFor(request, snapshot);
   if (plan.refusals.length > 0) {
     return {
       kind: OutcomeKind.Refused,
@@ -69,6 +69,7 @@ export async function runChange(
       return { kind: OutcomeKind.Planned, plan, snapshot };
     case ChangeMode.Apply:
       deps.history.push({
+        kind: EntryKind.Arrange,
         command,
         at: deps.now().toISOString(),
         windows: plan.targets.flatMap((target) => findWindow(snapshot, target.windowId) ?? []),
@@ -151,15 +152,12 @@ function settleHistory(
   }
 }
 
-function planFor(deps: ChangeDeps, request: ChangeRequest, snapshot: Snapshot): Plan {
+function planFor(request: ChangeRequest, snapshot: Snapshot): Plan {
   switch (request.mode) {
     case ChangeMode.Apply:
     case ChangeMode.DryRun:
       return request.planner(snapshot);
-    case ChangeMode.Undo: {
-      const entry = deps.history.latest();
-      if (!entry) throw new PlanError("nothing to undo");
-      return planUndo(snapshot, entry.windows);
-    }
+    case ChangeMode.Undo:
+      return planUndo(snapshot, request.entry.windows);
   }
 }

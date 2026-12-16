@@ -2,6 +2,7 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { VERSION } from "../../src/names";
 import { Browser, runCli, Site, tabIdOf } from "./harness";
 import { removeTempDirs, tempDir } from "../temp-dirs";
 
@@ -18,7 +19,15 @@ test("with no browser connected, every command fails fast and plainly", async ()
   const stale = tempDir("ct-home-");
   writeFileSync(join(stale, "host.sock"), "");
   for (const home of [empty, stale]) {
-    for (const args of [["status"], ["list"], ["group", "1", "--title", "X"], ["undo"]]) {
+    for (const args of [
+      ["status"],
+      ["list"],
+      ["group", "1", "--title", "X"],
+      ["open", "https://example.test/"],
+      ["close", "1"],
+      ["focus", "1"],
+      ["undo"],
+    ]) {
       const result = await runCli(home, args);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain("Chrome is not connected");
@@ -29,12 +38,41 @@ test("with no browser connected, every command fails fast and plainly", async ()
   }
 });
 
-test("--dry-run outside apply is refused before anything connects", async () => {
+test("--dry-run outside apply and close, and --force outside close, are refused before anything connects", async () => {
   const home = tempDir("ct-home-");
   for (const args of [["group", "1", "--title", "X"], ["move", "1", "--index", "0"], ["undo"]]) {
     const result = await runCli(home, [...args, "--dry-run"]);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("--dry-run works with apply only");
+    expect(result.stderr).toContain("--dry-run works with apply and close only");
+  }
+  for (const args of [["open", "https://example.test/"], ["focus", "1"], ["undo"]]) {
+    const result = await runCli(home, [...args, "--force"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("--force works with close only");
+  }
+});
+
+test("an extension or host from another build fails closed and says to reload", async () => {
+  const home = tempDir("ct-home-");
+  const server = Bun.listen({
+    unix: join(home, "host.sock"),
+    socket: {
+      data(socket, chunk) {
+        const { id } = JSON.parse(new TextDecoder().decode(chunk).split("\n")[0] ?? "{}");
+        const status = { hostVersion: VERSION, extensionVersion: "0.0.1", connectedAt: null };
+        socket.write(`${JSON.stringify({ id, result: status })}\n`);
+      },
+    },
+  });
+  try {
+    for (const args of [["status"], ["list"], ["open", "https://example.test/"]]) {
+      const result = await runCli(home, args);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("extension 0.0.1");
+      expect(result.stderr).toContain("reload the extension");
+    }
+  } finally {
+    server.stop(true);
   }
 });
 

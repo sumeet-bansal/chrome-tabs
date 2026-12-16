@@ -8,12 +8,13 @@ import { parseArgs } from "node:util";
 
 import * as z from "zod";
 
-import { HostClient, NotConnectedError, RemoteError, TimeoutError } from "../client";
+import { HostClient, NotConnectedError, RemoteError, TimeoutError, VersionError } from "../client";
 import { describeError } from "../describe-error";
 import { LayoutSchema, planApply } from "../layout";
 import { acquireLock, commandOf } from "../lock";
 import { createLogger, Echo } from "../logger";
-import { COMMAND, LOGS_ENV, STEP_DELAY_ENV } from "../names";
+import { openableUrl } from "../guards";
+import { COMMAND, LOGS_ENV, STEP_DELAY_ENV, VERSION } from "../names";
 import { ensurePrivateHome, lockPath, logsDir, socketPath, undoPath } from "../paths";
 import {
   DestinationKind,
@@ -25,7 +26,7 @@ import {
   type Destination,
   type Plan,
 } from "../plan";
-import { GroupColor, type Snapshot } from "../protocol";
+import { GroupColor, type HostStatus, type Snapshot } from "../protocol";
 import { UndoHistory } from "../undo";
 import {
   ChangeMode,
@@ -35,6 +36,14 @@ import {
   type ChangeRequest,
   type Outcome,
 } from "./change";
+import {
+  runClose,
+  runFocus,
+  runOpen,
+  runUndo,
+  type TabsDeps,
+  type TabsOutcome,
+} from "./open-close";
 import { renderList, renderOutcome, renderStatus } from "./render";
 
 /** How long one request to Chrome may take before the command gives up. */
@@ -50,6 +59,9 @@ enum Command {
   Move = "move",
   EditGroup = "edit-group",
   Apply = "apply",
+  Open = "open",
+  Close = "close",
+  Focus = "focus",
   Undo = "undo",
 }
 
@@ -62,7 +74,11 @@ const USAGE = `usage: ${COMMAND} <command> [--json]
   move <tabId...> (--index N | --after TAB | --to-group T) [--window W]
   edit-group <groupId> [--title T] [--color C] [--collapsed | --expanded]
   apply <layout.json> [--dry-run]          arrange one window by a layout file
-  undo                                     revert the last change
+  open <url...> [--window W] [--group T [--color C]] [--index N | --after TAB] [--active]
+                                           open tabs in the background
+  close <tabId...> [--dry-run] [--force]   close tabs; undo reopens them
+  focus <tabId>                            show a tab: activate it and raise its window
+  undo                                     revert the last change (not focus)
 
 colors: ${Object.values(GroupColor).join(", ")}`;
 
@@ -120,6 +136,9 @@ function parse(argv: string[]) {
       collapsed: { type: "boolean" },
       expanded: { type: "boolean" },
       "dry-run": { type: "boolean", default: false },
+      group: { type: "string" },
+      active: { type: "boolean", default: false },
+      force: { type: "boolean", default: false },
     },
   });
 }
@@ -161,15 +180,9 @@ function readLayout(file: string | undefined) {
   return parsed.data;
 }
 
-/** The plan and mode for a command that changes tabs. */
+/** The plan and mode for a command that arranges tabs. */
 function changeRequest(
-  command:
-    | Command.Group
-    | Command.Ungroup
-    | Command.Move
-    | Command.EditGroup
-    | Command.Apply
-    | Command.Undo,
+  command: Command.Group | Command.Ungroup | Command.Move | Command.EditGroup | Command.Apply,
   { values, positionals }: Args,
 ): ChangeRequest {
   const operands = positionals.slice(1);
@@ -214,8 +227,60 @@ function changeRequest(
         planner: (snapshot) => planApply(snapshot, layout),
       };
     }
+  }
+}
+
+/** A command that opens, closes or focuses tabs, or undoes any change, run on its deps. */
+type TabsRun = (deps: TabsDeps, command: string) => Promise<TabsOutcome | Outcome>;
+
+function tabsRequest(
+  command: Command.Open | Command.Close | Command.Focus | Command.Undo,
+  { values, positionals }: Args,
+): TabsRun {
+  const operands = positionals.slice(1);
+  switch (command) {
+    case Command.Open: {
+      if (operands.length === 0) throw new UsageError("name at least one URL");
+      const urls = operands.map((value) => {
+        const checked = openableUrl(value);
+        if ("refused" in checked) throw new UsageError(checked.refused);
+        return checked.url;
+      });
+      if (values.active && urls.length > 1) throw new UsageError("--active opens one URL");
+      if (values.index !== undefined && values.after !== undefined) {
+        throw new UsageError("--index or --after, not both");
+      }
+      if (values.color !== undefined && values.group === undefined) {
+        throw new UsageError("--color goes with --group");
+      }
+      const request = {
+        urls,
+        windowId: optionalInt(values.window, "window id"),
+        index: optionalInt(values.index, "index"),
+        afterTabId: optionalInt(values.after, "tab id"),
+        group:
+          values.group === undefined
+            ? undefined
+            : { title: values.group, color: color(values.color) },
+        active: values.active,
+      };
+      return (deps, line) => runOpen(deps, line, request);
+    }
+    case Command.Close: {
+      const tabIds = ids(operands, "tab id");
+      const options = { force: values.force, dryRun: values["dry-run"] };
+      return (deps, line) => runClose(deps, line, tabIds, options);
+    }
+    case Command.Focus: {
+      const [tabId, ...extra] = ids(operands, "tab id");
+      if (tabId === undefined || extra.length > 0) throw new UsageError("name one tab id");
+      return (deps) => runFocus(deps, tabId);
+    }
     case Command.Undo:
-      return { mode: ChangeMode.Undo };
+      return (deps, line) =>
+        runUndo(deps, (entry) =>
+          runChange({ ...deps, pace: stepDelay() }, line, { mode: ChangeMode.Undo, entry }),
+        );
   }
 }
 
@@ -244,67 +309,82 @@ function stepDelay(): () => Promise<void> {
 
 type Printed = { text: string; json: unknown; exitCode: number };
 
-function outcomeExit(outcome: Outcome): number {
-  switch (outcome.kind) {
-    case OutcomeKind.Refused:
-      return 1;
-    case OutcomeKind.Planned:
-      return 0;
-    case OutcomeKind.Applied:
-      return outcome.mismatches.length > 0 ? 2 : 0;
+function outcomeExit(outcome: Outcome | TabsOutcome): number {
+  if (outcome.kind === OutcomeKind.Refused) return 1;
+  return "mismatches" in outcome && outcome.mismatches.length > 0 ? 2 : 0;
+}
+
+/** The run for a command that changes tabs, parsed before anything connects. */
+function changeRun(command: Exclude<Command, Command.Status | Command.List>, args: Args): TabsRun {
+  switch (command) {
+    case Command.Open:
+    case Command.Close:
+    case Command.Focus:
+    case Command.Undo:
+      return tabsRequest(command, args);
+    case Command.Group:
+    case Command.Ungroup:
+    case Command.Move:
+    case Command.EditGroup:
+    case Command.Apply: {
+      const request = changeRequest(command, args);
+      return (deps, line) => runChange({ ...deps, pace: stepDelay() }, line, request);
+    }
   }
+}
+
+/**
+ * The extension and host Chrome runs must be the build this command came from: after an
+ * update, Chrome keeps the old ones until the extension is reloaded.
+ */
+async function checkVersions(client: HostClient): Promise<HostStatus> {
+  const status = await client.status();
+  const stale = [
+    status.hostVersion !== VERSION && `host ${status.hostVersion}`,
+    status.extensionVersion !== null &&
+      status.extensionVersion !== VERSION &&
+      `extension ${status.extensionVersion}`,
+  ].filter(Boolean);
+  if (stale.length > 0) {
+    throw new VersionError(
+      `Chrome runs ${stale.join(" and ")}, but this command is ${VERSION}: reload the extension on chrome://extensions`,
+    );
+  }
+  return status;
 }
 
 async function run(args: Args): Promise<Printed> {
   const command = parseCommand(args.positionals[0]);
-  if (args.values["dry-run"] && command !== Command.Apply) {
-    throw new UsageError("--dry-run works with apply only");
+  if (args.values["dry-run"] && command !== Command.Apply && command !== Command.Close) {
+    throw new UsageError("--dry-run works with apply and close only");
+  }
+  if (args.values.force && command !== Command.Close) {
+    throw new UsageError("--force works with close only");
   }
   // Parse every argument before connecting, so a usage error never waits on Chrome.
-  const request =
-    command === Command.Status || command === Command.List
-      ? undefined
-      : changeRequest(command, args);
+  const change =
+    command === Command.Status || command === Command.List ? undefined : changeRun(command, args);
   ensurePrivateHome();
   const client = await HostClient.connect(socketPath(), REQUEST_TIMEOUT_MS);
   try {
-    switch (command) {
-      case Command.Status: {
-        const status = await client.status();
-        // A round trip through the extension: the host alone answering proves nothing.
-        const snapshot = await client.snapshot();
-        const counts = {
-          windows: snapshot.windows.length,
-          tabs: snapshot.windows.reduce((sum, window) => sum + window.tabs.length, 0),
-        };
-        return {
-          text: renderStatus(status, counts),
-          json: { ...status, ...counts },
-          exitCode: 0,
-        };
-      }
-      case Command.List: {
-        const snapshot = await client.snapshot();
-        return { text: renderList(snapshot), json: snapshot, exitCode: 0 };
-      }
-      case Command.Group:
-      case Command.Ungroup:
-      case Command.Move:
-      case Command.EditGroup:
-      case Command.Apply:
-      case Command.Undo: {
-        if (!request) throw new Error("unreachable: a change command without a request");
-        const deps = {
-          api: client,
-          history: new UndoHistory(undoPath()),
-          pace: stepDelay(),
-          now: () => new Date(),
-        };
-        const outcome = await withLock(() => runChange(deps, args.positionals.join(" "), request));
-        log.info("change", { command, kind: outcome.kind, exitCode: outcomeExit(outcome) });
-        return { text: renderOutcome(outcome), json: outcome, exitCode: outcomeExit(outcome) };
-      }
+    const status = await checkVersions(client);
+    if (command === Command.Status) {
+      // A round trip through the extension: the host alone answering proves nothing.
+      const snapshot = await client.snapshot();
+      const counts = {
+        windows: snapshot.windows.length,
+        tabs: snapshot.windows.reduce((sum, window) => sum + window.tabs.length, 0),
+      };
+      return { text: renderStatus(status, counts), json: { ...status, ...counts }, exitCode: 0 };
     }
+    if (!change) {
+      const snapshot = await client.snapshot();
+      return { text: renderList(snapshot), json: snapshot, exitCode: 0 };
+    }
+    const deps = { api: client, history: new UndoHistory(undoPath()), now: () => new Date() };
+    const outcome = await withLock(() => change(deps, args.positionals.join(" ")));
+    log.info("change", { command, kind: outcome.kind, exitCode: outcomeExit(outcome) });
+    return { text: renderOutcome(outcome), json: outcome, exitCode: outcomeExit(outcome) };
   } finally {
     client.close();
   }
@@ -317,6 +397,7 @@ function errorExit(error: unknown, json: boolean): number {
     error instanceof NotConnectedError ||
     error instanceof TimeoutError ||
     error instanceof RemoteError ||
+    error instanceof VersionError ||
     error instanceof PartialChangeError;
   const message = describeError(error);
   log.error("command failed", { error: message, known });

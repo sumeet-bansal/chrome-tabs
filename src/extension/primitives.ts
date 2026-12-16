@@ -1,16 +1,20 @@
 /**
- * The extension's primitives over chrome.tabs and chrome.tabGroups. Each checks its refusals
- * against live state right before calling Chrome, and passes over tabs that no longer exist.
- * Emptying a window (which would close it) needs its active tab to leave, which
- * `moveRefusals` already refuses.
+ * The extension's primitives over chrome.tabs, chrome.tabGroups and chrome.windows. Each checks
+ * its refusals against live state right before calling Chrome, and passes over tabs that no
+ * longer exist. Emptying a window by moving tabs (which would close it) needs its active tab to
+ * leave, which `moveRefusals` already refuses. Only `focusTab` focuses a window.
  */
 import * as z from "zod";
 
 import {
+  closeRefusals,
   collapseRefusals,
   describeRefusal,
   groupRefusals,
   moveRefusals,
+  NEW_TAB_URL,
+  openableUrl,
+  reopenRefusals,
   type Refused,
 } from "../guards";
 import {
@@ -47,7 +51,8 @@ function toTab(tab: chrome.tabs.Tab): Tab | undefined {
     id: tab.id,
     windowId: tab.windowId,
     index: tab.index,
-    url: tab.url ?? tab.pendingUrl ?? "",
+    // A tab still loading its first page reports an empty url and the page in pendingUrl.
+    url: tab.url || tab.pendingUrl || "",
     title: tab.title ?? "",
     pinned: tab.pinned,
     active: tab.active,
@@ -69,14 +74,24 @@ function toGroup(tabGroup: chrome.tabGroups.TabGroup): Group {
   };
 }
 
+/** The normal window the person used last, or null when Chrome cannot tell. */
+async function lastFocusedWindowId(): Promise<number | null> {
+  const window = await chrome.windows
+    .getLastFocused({ windowTypes: ["normal"] })
+    .catch(() => undefined);
+  return window && !window.incognito && window.id !== undefined ? window.id : null;
+}
+
 export async function snapshot(): Promise<Snapshot> {
-  const [windows, groups] = await Promise.all([
+  const [windows, groups, lastFocused] = await Promise.all([
     chrome.windows.getAll({ populate: true, windowTypes: ["normal"] }),
     chrome.tabGroups.query({}),
+    lastFocusedWindowId(),
   ]);
   const visible = windows.filter((window) => !window.incognito && window.id !== undefined);
   return {
     extensionVersion: VERSION,
+    lastFocusedWindowId: visible.some((window) => window.id === lastFocused) ? lastFocused : null,
     windows: visible.map((window): Window => ({
       id: window.id ?? -1,
       focused: window.focused,
@@ -188,6 +203,70 @@ export async function updateGroup(
   return { applied: true };
 }
 
+/** Opens one tab in an existing window. It loads in the background unless `active`. */
+export async function openTab(params: Params<Method.OpenTab>): Promise<Result<Method.OpenTab>> {
+  const checked = openableUrl(params.url);
+  if ("refused" in checked) throw new RefusedError(checked.refused);
+  await normalWindow(params.windowId);
+  const created = await chrome.tabs.create({
+    windowId: params.windowId,
+    // Chrome opens the new-tab page for a tab created without a URL.
+    url: checked.url === NEW_TAB_URL ? undefined : checked.url,
+    index: params.index,
+    active: params.active,
+    pinned: params.pinned,
+  });
+  const tab = toTab(created);
+  if (!tab) throw new Error("Chrome created a tab it does not report");
+  return { tab };
+}
+
+/**
+ * Closes tabs, returning each as it was just before, with its group, so undo can reopen it.
+ * Closing a window's every tab closes the window.
+ */
+export async function closeTabs(
+  params: Params<Method.CloseTabs>,
+): Promise<Result<Method.CloseTabs>> {
+  const { tabs, skipped } = await liveTabs(params.tabIds);
+  refuse([
+    ...closeRefusals(tabs, await lastFocusedWindowId(), params.force),
+    ...(params.reopenable ? reopenRefusals(tabs) : []),
+  ]);
+  const ids = nonEmpty(tabs.map((tab) => tab.id));
+  if (!ids) return { closed: [], skipped, applied: false };
+  const closed = await Promise.all(
+    tabs.map(async (tab) => {
+      const found = tab.groupId === NO_GROUP ? undefined : await liveGroup(tab.groupId);
+      const live = found ? toGroup(found) : undefined;
+      return {
+        id: tab.id,
+        url: tab.url,
+        title: tab.title,
+        windowId: tab.windowId,
+        index: tab.index,
+        pinned: tab.pinned,
+        group: live
+          ? { id: live.id, title: live.title, color: live.color, collapsed: live.collapsed }
+          : null,
+      };
+    }),
+  );
+  await chrome.tabs.remove(ids);
+  return { closed, skipped, applied: true };
+}
+
+/** Activates the tab and raises its window: the one primitive that changes what is on screen. */
+export async function focusTab(params: Params<Method.FocusTab>): Promise<Result<Method.FocusTab>> {
+  const { tabs } = await liveTabs([params.tabId]);
+  const [tab] = tabs;
+  if (!tab) throw new Error(`tab ${params.tabId} is not open`);
+  await normalWindow(tab.windowId);
+  await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(tab.windowId, { focused: true });
+  return { windowId: tab.windowId };
+}
+
 /** Runs one request: parses its params for the method and calls the primitive. */
 export async function dispatch(method: Method, params: unknown): Promise<object> {
   switch (method) {
@@ -204,5 +283,11 @@ export async function dispatch(method: Method, params: unknown): Promise<object>
       return moveGroup(methods[method].params.parse(params));
     case Method.UpdateGroup:
       return updateGroup(methods[method].params.parse(params));
+    case Method.OpenTab:
+      return openTab(methods[method].params.parse(params));
+    case Method.CloseTabs:
+      return closeTabs(methods[method].params.parse(params));
+    case Method.FocusTab:
+      return focusTab(methods[method].params.parse(params));
   }
 }
