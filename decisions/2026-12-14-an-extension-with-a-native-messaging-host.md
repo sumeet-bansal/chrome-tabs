@@ -4,6 +4,10 @@
 
 **Accepted**
 
+Its count of extension operations and the open, focus and close part of its comparison with
+agent-tabs are superseded by `2026-12-16-open-close-and-focus-tabs.md`. The planning, refusals,
+verification and undo that agent-tabs lacks still hold.
+
 ## Context
 
 The tabs belong to a Chrome already running with its user's profile. Only an extension can read

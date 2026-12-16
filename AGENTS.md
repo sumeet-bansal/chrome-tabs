@@ -20,23 +20,14 @@ changing any of them.
 
 ## Using the command
 
-```
-chrome-tabs status | list
-chrome-tabs group <tabId...> --title T [--color C]
-chrome-tabs ungroup <tabId...>
-chrome-tabs move <tabId...> (--index N | --after TAB | --to-group T) [--window W]
-chrome-tabs edit-group <groupId> [--title T] [--color C] [--collapsed | --expanded]
-chrome-tabs apply <layout.json> [--dry-run]
-chrome-tabs open <url...> [--window W] [--group T [--color C]] [--index N | --after TAB] [--active]
-chrome-tabs close <tabId...> [--dry-run] [--force]
-chrome-tabs focus <tabId>
-chrome-tabs undo
-```
+`chrome-tabs --help` gives the syntax, and the README's Guarantees and Limits sections state what
+each command changes and what undo restores. What neither says:
 
 - `status` succeeds only when a read round-trips through the extension.
 - Add `--json` for structured output. Errors then print `{"error": ...}` on stdout as well.
-- Exit status: 0 done; 1 an error, a refusal or no connection, with nothing changed unless the
-  message says so; 2 the change applied but the windows differ from the plan.
+- Exit status: 0 done; 1 an error, a refusal or no connection; 2 the change applied but the
+  windows differ from the plan or could not be read back to check it. After a lost connection or a failed read, run `list` before
+  retrying: part of the change may have applied.
 - Ids come from `list`; they last until the browser restarts.
 - `group` adds to the window's group with that exact title, or creates one where the first named
   tab is. `move --index` is the tab's final position; a tab moved strictly inside a group joins it,
@@ -45,25 +36,20 @@ chrome-tabs undo
   `urls` are whole-URL patterns where `*` matches anything. Ids win over patterns, the first group
   to name a tab claims it, pinned tabs are never claimed, and a group with the same title already
   in the window is reused. With no `window`, it arranges the only window, or else the focused one.
-- `open` puts its tabs at the end of the window used last unless `--window`, `--index` or
-  `--after` says otherwise, and never among pinned tabs. `--group` joins the window's group with
-  that title, at its end, or creates it where the tabs opened; `--color` colors only a group it
-  creates. `--active` takes one URL. Only http, https and `chrome://newtab/` open.
-- `close` refuses pinned tabs, tabs undo could not reopen (browser pages, files), and the tab on
-  screen in the window used last unless `--force`.
-- `undo` reverts the newest change of any kind: an arrangement, an `open` (closes its tabs that
-  still show the page they opened on, refusing any window's active tab), or a `close` (reopens
-  its tabs in the background, skipping any still open). `focus` is never recorded.
-- Colors: grey, blue, red, yellow, green, pink, purple, cyan, orange.
-
 ## When an agent may close or focus
 
-- `close` only tabs the person asked to close, or tabs the agent's own task opened. When the
-  person described the tabs instead of naming them, show the `--dry-run` list and get a yes
-  first. Use `--force` only when the person asked to close the tab they are looking at.
+`--help` carries the short form of these rules for agents that only run the command.
+
+- `close` tab ids the person gave you, or tabs your task opened that still show the address they
+  opened on. For any other choice (a title, an address, a description), show the
+  `close --dry-run` list and get a yes for those ids. Use `--force` only when the person asked to
+  close a tab they are looking at.
 - `focus` only when the person asked to be shown something, never from a scheduled job: it
   interrupts whatever is on screen and cannot be undone.
 - `open` stays in the background. Add `--active` only when the person asked to see the page.
+- Undo is one history shared by every caller, scheduled jobs included, and `undo` reverts its
+  newest entry. To clean up after your own task, close the tab ids you opened; run `undo` only
+  when the newest change is yours.
 
 ## How it fits together
 
@@ -72,11 +58,11 @@ chrome-tabs undo
 - `src/protocol.ts` defines the messages and the extension's primitives; `src/guards.ts` holds
   the refusals, which the planner and the extension both check.
 - The planners (`src/plan.ts`, `src/layout.ts`) turn a snapshot and a request into a
-  `WindowTarget`, the desired order and grouping of a window. `src/converge.ts` carries targets
-  out and verifies them, for every command and for undo.
+  `WindowTarget`, the desired order and grouping of a window. `src/converge.ts` carries
+  arrangement targets out and verifies them, including grouping newly opened tabs.
 - `src/cli/change.ts` is the one sequence every arrangement runs: plan, refuse or preview, record
-  for undo, converge, report. `src/cli/open-close.ts` runs `open`, `close`, `focus` and their
-  undo the same way, with its pure planning in `src/open-close.ts`.
+  for undo, converge, report. `src/cli/open-close.ts` runs `open`, `close`, `focus`, and undo of
+  `open` and `close`, with its pure planning in `src/open-close.ts`. `focus` records no undo entry.
 - State lives in `~/Library/Application Support/chrome-tabs/` (0700): the socket, `undo.json`,
   `change.lock` (one change at a time), `host.lock` (one host, so one Chrome profile, at a time),
   and weekly JSONL logs in `logs/`.
@@ -90,8 +76,8 @@ chrome-tabs undo
   discards a tab or creates a window; a new primitive that changes what is on screen is the
   operator's decision. Permissions stay `tabs`, `tabGroups` and `nativeMessaging`; ask the
   operator before adding one, since it changes what Chrome warns the extension can do.
-- The command refuses to run against an extension or host from another build, so a protocol
-  change needs only a version bump in `package.json`.
+- The command refuses an extension or host whose version differs from its own: bump the version
+  in `package.json` with every protocol change.
 - A new refusal goes in `src/guards.ts` and is checked by both the planner and the primitive.
 - The extension's id comes from the public key in `src/extension/public-key.ts`. Changing the key
   changes the id, and installed hosts stop accepting the extension until reinstalled.
