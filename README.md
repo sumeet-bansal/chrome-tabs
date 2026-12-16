@@ -106,8 +106,9 @@ takes tabs away but can be undone; `focus` alone changes what is on screen.
   position are gone, and it gets a new id. Closing every tab of a window closes the window; undo
   then reopens its tabs at the end of the window used last, recreating each group by title and
   color, and says so.
-- Undo of `open` closes the opened tabs that are still open, even ones navigated since, and
-  refuses as `close` does when one of them is now the tab on screen.
+- Undo of `open` closes the opened tabs that still show the page they opened on; a tab that
+  navigated since is left open and reported. It refuses while any of them is the active tab of
+  its window, so no window's view changes.
 
 ## How it works
 

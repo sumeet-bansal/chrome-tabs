@@ -47,12 +47,13 @@ chrome-tabs undo
   in the window is reused. With no `window`, it arranges the only window, or else the focused one.
 - `open` puts its tabs at the end of the window used last unless `--window`, `--index` or
   `--after` says otherwise, and never among pinned tabs. `--group` joins the window's group with
-  that title, at its end, or creates it where the tabs opened. `--active` takes one URL. Only
-  http, https and `chrome://newtab/` open.
+  that title, at its end, or creates it where the tabs opened; `--color` colors only a group it
+  creates. `--active` takes one URL. Only http, https and `chrome://newtab/` open.
 - `close` refuses pinned tabs, tabs undo could not reopen (browser pages, files), and the tab on
   screen in the window used last unless `--force`.
-- `undo` reverts the newest change of any kind: an arrangement, an `open` (closes its tabs), or a
-  `close` (reopens its tabs in the background). `focus` is never recorded.
+- `undo` reverts the newest change of any kind: an arrangement, an `open` (closes its tabs that
+  still show the page they opened on, refusing any window's active tab), or a `close` (reopens
+  its tabs in the background, skipping any still open). `focus` is never recorded.
 - Colors: grey, blue, red, yellow, green, pink, purple, cyan, orange.
 
 ## When an agent may close or focus
