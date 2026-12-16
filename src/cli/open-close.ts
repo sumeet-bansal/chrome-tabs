@@ -5,7 +5,7 @@
  */
 import { uniqBy } from "es-toolkit";
 
-import type { TabsApi } from "../client";
+import { RemoteError, type TabsApi } from "../client";
 import { converge } from "../converge";
 import { describeError } from "../describe-error";
 import { ActiveTabs, describeRefusal, Refusal, type Refused } from "../guards";
@@ -86,6 +86,8 @@ async function createTab(
   try {
     return (await api.openTab(params)).tab;
   } catch (error) {
+    // The extension answered with a refusal or failure: Chrome created nothing.
+    if (error instanceof RemoteError) throw error;
     const snapshot = await api.snapshot().catch(() => undefined);
     const created =
       snapshot &&
@@ -143,11 +145,6 @@ export async function runOpen(
     const mismatches = request.group ? await groupOpened(deps.api, tabIds, request.group) : [];
     const after = await deps.api.snapshot();
     const open = tabsById(after);
-    // The page each tab settled on is what a later undo checks it still shows.
-    deps.history.replaceLatest({
-      ...entry,
-      tabs: entry.tabs.map((tab) => ({ id: tab.id, url: open[tab.id]?.url || tab.url })),
-    });
     const [first] = tabIds;
     const expected = new Map<number, number>(
       request.active && first !== undefined ? [[place.windowId, first]] : [],
@@ -257,7 +254,11 @@ export async function runClose(
   } else {
     deps.history.drop();
   }
-  const after = await deps.api.snapshot();
+  const after = await deps.api.snapshot().catch((error: unknown) => {
+    throw new PartialChangeError(
+      `${describeError(error)}. Tabs ${result.closed.map((tab) => tab.id).join(", ")} closed but could not be checked; run undo to reopen them.`,
+    );
+  });
   const open = tabsById(after);
   const closedActive = new Map<number, "any">(
     plan.tabs.filter((tab) => tab.active).map((tab) => [tab.windowId, "any"]),
@@ -285,7 +286,9 @@ async function keepClosedOnly(deps: TabsDeps): Promise<number> {
   const entry = deps.history.latest();
   if (entry?.kind !== EntryKind.Close) return 0;
   const open = tabsById(await deps.api.snapshot());
-  const gone = entry.tabs.filter((tab) => !stillOpen(open, tab));
+  // Within one command an id names one tab, so a tab still listed did not close, whatever page
+  // it shows now.
+  const gone = entry.tabs.filter((tab) => !open[tab.id]);
   if (gone.length === 0) deps.history.drop();
   else {
     deps.history.replaceLatest({ ...entry, tabs: gone });
@@ -349,8 +352,12 @@ export async function undoOpen(
     activeTabs: ActiveTabs.RefuseAll,
     reopenable: false,
   });
-  const after = tabsById(await deps.api.snapshot());
-  const mismatches = closing.filter((id) => after[id]).map((id) => `tab ${id} is still open`);
+  const afterSnapshot = await deps.api.snapshot();
+  const after = tabsById(afterSnapshot);
+  const mismatches = [
+    ...closing.filter((id) => after[id]).map((id) => `tab ${id} is still open`),
+    ...attentionChanges(before, afterSnapshot),
+  ];
   if (mismatches.length === 0) deps.history.drop();
   return { kind: TabsOutcomeKind.Closed, tabs: result.closed, skipped, mismatches };
 }
@@ -383,6 +390,10 @@ export async function undoClose(
   const groupFor = new Map<string, number>();
   const known = new Set(Object.keys(open).map(Number));
   let remaining = reopenings.map(({ record }) => record);
+  // Every recorded tab is still open: nothing to reopen, so the entry gives way to older ones.
+  if (remaining.length === 0) deps.history.drop();
+  /** Old group ids this undo restores: a title lookup never takes another record's own group. */
+  const reserved = new Set(entry.tabs.flatMap((record) => (record.group ? [record.group.id] : [])));
   const consume = (record: ClosedTab, tab: Tab) => {
     remaining = remaining.filter((other) => other !== record);
     if (remaining.length > 0) deps.history.replaceLatest({ ...entry, tabs: remaining });
@@ -407,7 +418,14 @@ export async function undoClose(
       );
     }
     try {
-      done.groupTitle = await rejoin(deps.api, tab, record, windowId, groupFor, notes);
+      done.groupTitle = await rejoin(
+        deps.api,
+        tab,
+        record,
+        windowId,
+        { groupFor, reserved },
+        notes,
+      );
     } catch (error) {
       const rest = remaining.length > 0 ? "; run undo again to reopen the rest" : "";
       throw new PartialChangeError(
@@ -447,7 +465,7 @@ async function rejoin(
   tab: Tab,
   record: ClosedTab,
   windowId: number,
-  groupFor: Map<string, number>,
+  { groupFor, reserved }: { groupFor: Map<string, number>; reserved: ReadonlySet<number> },
   notes: string[],
 ): Promise<string | null> {
   if (!record.group) {
@@ -457,9 +475,12 @@ async function rejoin(
   const { group } = record;
   const key = `${windowId}:${group.id}`;
   const window = findWindow(await api.snapshot(), windowId);
-  // A group recreated for another closed group is never joined by title, nor is any untitled
-  // group, so two closed groups with one title stay two groups.
-  const claimed = new Set([...groupFor].filter(([other]) => other !== key).map(([, id]) => id));
+  // A title lookup never takes a group recreated for another closed group, another record's own
+  // surviving group, or any untitled group, so two closed groups with one title stay two.
+  const claimed = new Set([
+    ...[...groupFor].filter(([other]) => other !== key).map(([, id]) => id),
+    ...[...reserved].filter((id) => id !== group.id),
+  ]);
   const live =
     window?.groups.find((g) => g.id === groupFor.get(key)) ??
     window?.groups.find((g) => g.id === group.id && !claimed.has(g.id)) ??
